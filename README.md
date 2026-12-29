@@ -70,8 +70,10 @@ The service starts in **Curve → Balanced** mode. Open the desktop shortcut to 
 
 - **Center**: CPU and GPU fans. Rotation speed follows real RPM; rings show PWM; BOOST turns them hot
   orange with a pulse.
-- **Left card**: CPU temperature (large) and GPU temperature row, colour status, bar with the 88 °C
-  safety mark, current state, max RPM seen.
+- **Left column**: two compact cards — **CPU** and **GPU** temperature, each with a caption, a large
+  value and a colour bar (no extra text; the bar's tick marks the 88 °C safety threshold).
+- **Status strip** under the fans: current state (e.g. `Curve: 60% · 4,037 RPM` or `BOOST: 100% · …`)
+  on the left and `max 4,863 RPM` on the right.
 - **Right card**: **BOOST** button and hotkey editor.
 - **Tabs**: Curve (profile), Auto (BIOS), Manual, Max 100%.
 - **Curve tab**: pick a preset or drag the 8 points (X: 30–100 °C, Y: 20–100%, neighbors stay ≥ 2 °C

@@ -57,6 +57,7 @@ STRINGS = {
         "tab_manual": "Ручной",
         "tab_max": "Максимум 100%",
         "temp_caption": "ТЕМПЕРАТУРА CPU",
+        "temp_gpu_caption": "ТЕМПЕРАТУРА GPU",
         "temp_waiting": "ожидание данных",
         "temp_nodata": "нет данных",
         "temp_desc": "{desc} · защита {n}°C",
@@ -68,8 +69,8 @@ STRINGS = {
         "status_caption": "СОСТОЯНИЕ",
         "status_connecting": "Подключение…",
         "status_offline_long": "Сервис не запущен или не отвечает. Перезапустите install.ps1 или проверьте data/service.log.",
-        "max_seen_none": "Макс. замерено: —",
-        "max_seen": "Макс. замерено: {n} {unit}",
+        "max_seen_none": "",
+        "max_seen": "макс. {n} {unit}",
         "unit_rpm": "об/мин",
         "rpm_waiting": "об/мин · ожидание",
         "rpm_pwm": "об/мин · ШИМ {pct}%",
@@ -103,8 +104,8 @@ STRINGS = {
         "preset_turbo": "Турбо",
         "preset_protect": "Авто-защита",
         "curve_waiting": "ожидание температуры…",
-        "curve_summary": "CPU {t}°C → {p}%  ·  ШИМ {p}%",
-        "curve_summary_both": "CPU {c}°C · GPU {g}°C → {p}%  ·  ШИМ {p}%",
+        "curve_summary": "CPU {t}° → {p}%",
+        "curve_summary_both": "CPU {c}° · GPU {g}° → {p}%",
         "auto_title": "Авто (BIOS) — программа не вмешивается в работу вентиляторов",
         "auto_body": "Вентиляторы управляются встроенным контроллером (EC) по заводской кривой ASUS.\n"
                      "Режим удобно использовать, когда нужно полностью «выключить» вмешательство.\n"
@@ -127,13 +128,13 @@ STRINGS = {
         "graph_1m": "-1 мин",
         "graph_now": "сейчас",
         "graph_waiting": "ожидание данных от сервиса…",
-        "eff_boost": "BOOST: МАКСИМУМ 100%{rpm}",
-        "eff_curve": "Кривая профиля: {pct}%{rpm}",
-        "eff_auto": "BIOS Авто · штатная кривая EC{rpm}",
+        "eff_boost": "BOOST: 100%{rpm}",
+        "eff_curve": "Кривая: {pct}%{rpm}",
+        "eff_auto": "BIOS Авто{rpm}",
         "eff_manual": "Ручной: CPU {c}% · GPU {g}%{rpm}",
-        "eff_max": "МАКСИМУМ 100% · оба вентилятора{rpm}",
-        "eff_safety": "ЗАЩИТА ОТ ПЕРЕГРЕВА → 100%{rpm}",
-        "eff_failsafe": "ДАТЧИК НЕДОСТУПЕН → МАКСИМУМ 100%",
+        "eff_max": "Максимум 100%{rpm}",
+        "eff_safety": "Защита: 100%{rpm}",
+        "eff_failsafe": "Датчик недоступен: 100%",
         "eff_connecting": "Подключение к драйверу ASUS…",
         "eff_offline": "Драйвер вентиляторов недоступен",
         "tray_open": "Открыть окно",
@@ -155,6 +156,7 @@ STRINGS = {
         "tab_manual": "Manual",
         "tab_max": "Max 100%",
         "temp_caption": "CPU TEMPERATURE",
+        "temp_gpu_caption": "GPU TEMPERATURE",
         "temp_waiting": "waiting for data",
         "temp_nodata": "no data",
         "temp_desc": "{desc} · limit {n}°C",
@@ -166,8 +168,8 @@ STRINGS = {
         "status_caption": "STATUS",
         "status_connecting": "Connecting…",
         "status_offline_long": "The service is not running or not responding. Re-run install.ps1 or check data/service.log.",
-        "max_seen_none": "Max seen: —",
-        "max_seen": "Max seen: {n} {unit}",
+        "max_seen_none": "",
+        "max_seen": "max {n} {unit}",
         "unit_rpm": "RPM",
         "rpm_waiting": "RPM · waiting",
         "rpm_pwm": "RPM · PWM {pct}%",
@@ -201,8 +203,8 @@ STRINGS = {
         "preset_turbo": "Turbo",
         "preset_protect": "Auto-protect",
         "curve_waiting": "waiting for temperature…",
-        "curve_summary": "CPU {t}°C → {p}%  ·  PWM {p}%",
-        "curve_summary_both": "CPU {c}°C · GPU {g}°C → {p}%  ·  PWM {p}%",
+        "curve_summary": "CPU {t}° → {p}%",
+        "curve_summary_both": "CPU {c}° · GPU {g}° → {p}%",
         "auto_title": "Auto (BIOS) — the app does not interfere with the fans",
         "auto_body": "The fans are controlled by the embedded controller (EC) using the factory ASUS curve.\n"
                      "Use this mode to disable any interference completely.\n"
@@ -225,13 +227,13 @@ STRINGS = {
         "graph_1m": "-1 min",
         "graph_now": "now",
         "graph_waiting": "waiting for service data…",
-        "eff_boost": "BOOST: MAX 100%{rpm}",
-        "eff_curve": "Custom curve: {pct}%{rpm}",
-        "eff_auto": "BIOS Auto · stock EC curve{rpm}",
+        "eff_boost": "BOOST: 100%{rpm}",
+        "eff_curve": "Curve: {pct}%{rpm}",
+        "eff_auto": "BIOS Auto{rpm}",
         "eff_manual": "Manual: CPU {c}% · GPU {g}%{rpm}",
-        "eff_max": "MAX 100% · both fans{rpm}",
-        "eff_safety": "OVERHEAT PROTECTION → 100%{rpm}",
-        "eff_failsafe": "SENSOR UNAVAILABLE → MAX 100%",
+        "eff_max": "Max 100%{rpm}",
+        "eff_safety": "Protection: 100%{rpm}",
+        "eff_failsafe": "Sensor unavailable: 100%",
         "eff_connecting": "Connecting to the ASUS driver…",
         "eff_offline": "Fan driver is unavailable",
         "tray_open": "Open window",
@@ -946,7 +948,7 @@ class FanControlApp:
     def _build_window(self):
         r = self.root
         r.title("ASUS Fan Control")
-        w, h = 1040, 744
+        w, h = 1040, 776
         try:
             sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
             x = max(0, (sw - w) // 2)
@@ -1018,9 +1020,18 @@ class FanControlApp:
         self._build_fans(hero)
         self._build_boost_card(hero)
 
+        # ---------------- slim status strip: state + max RPM ----------------
+        status_bar = self._card(main, height=32)
+        status_bar.pack(fill="x", pady=(8, 0))
+        status_bar.pack_propagate(False)
+        self.state_label = self._label(status_bar, self.t("status_connecting"), 9, "bold", AMBER, PANEL)
+        self.state_label.pack(side="left", padx=14, pady=6)
+        self.max_rpm_label = self._label(status_bar, "", 8, "normal", DIM, PANEL)
+        self.max_rpm_label.pack(side="right", padx=14, pady=6)
+
         # ---------------- mode tabs ----------------
         tabs = tk.Frame(main, bg=BG)
-        tabs.pack(fill="x", pady=(12, 0))
+        tabs.pack(fill="x", pady=(10, 0))
         tab_defs = [
             (core.MODE_CURVE, self.t("tab_curve")),
             (core.MODE_AUTO, self.t("tab_auto")),
@@ -1060,30 +1071,25 @@ class FanControlApp:
         self._suppress = False
         self._update_footer()
 
+    def _temp_block(self, parent, caption_key, caption_color, pady=(0, 0)):
+        """Compact temperature block: caption + big value + severity bar (no extra text)."""
+        card = self._card(parent, height=149)
+        card.pack(fill="x", pady=pady)
+        card.pack_propagate(False)
+        self._label(card, self.t(caption_key), 8, "bold", caption_color, PANEL).pack(anchor="w", padx=14, pady=(12, 0))
+        value = self._label(card, "—°C", 40, "bold", TEXT, PANEL)
+        value.pack(anchor="w", padx=12, pady=(2, 0))
+        bar = tk.Canvas(card, width=176, height=10, bg=PANEL, highlightthickness=0, bd=0)
+        bar.pack(side="bottom", anchor="w", padx=14, pady=(0, 12))
+        return value, bar
+
     def _build_temp_card(self, parent):
-        card = self._card(parent, width=206)
-        card.grid(row=0, column=0, sticky="nsew")
-        card.grid_propagate(False)
-        self._label(card, self.t("temp_caption"), 8, "bold", MUTED, PANEL).pack(anchor="w", padx=14, pady=(12, 0))
-        self.temp_value = self._label(card, "—°C", 43, "bold", TEXT, PANEL)
-        self.temp_value.pack(anchor="w", padx=11, pady=(2, 0))
-        self.temp_desc = self._label(card, self.t("temp_waiting"), 9, "bold", MUTED, PANEL)
-        self.temp_desc.pack(anchor="w", padx=14, pady=(0, 0))
-        gpu_row = tk.Frame(card, bg=PANEL)
-        gpu_row.pack(fill="x", padx=14, pady=(5, 0))
-        self._label(gpu_row, "GPU", 9, "bold", ACCENT, PANEL).pack(side="left")
-        self.gpu_temp_value = self._label(gpu_row, "—°C", 12, "bold", TEXT, PANEL)
-        self.gpu_temp_value.pack(side="left", padx=(6, 0))
-        self.gpu_temp_desc = self._label(gpu_row, "", 8, "normal", MUTED, PANEL)
-        self.gpu_temp_desc.pack(side="left")
-        self.temp_bar = tk.Canvas(card, width=176, height=10, bg=PANEL, highlightthickness=0, bd=0)
-        self.temp_bar.pack(anchor="w", padx=14, pady=(7, 0))
-        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=14, pady=(10, 7))
-        self._label(card, self.t("status_caption"), 8, "bold", MUTED, PANEL).pack(anchor="w", padx=14)
-        self.state_label = self._label(card, self.t("status_connecting"), 10, "bold", AMBER, PANEL, wraplength=176, justify="left")
-        self.state_label.pack(anchor="w", padx=14, pady=(2, 0))
-        self.max_rpm_label = self._label(card, self.t("max_seen_none"), 8, "normal", DIM, PANEL)
-        self.max_rpm_label.pack(side="bottom", anchor="w", padx=14, pady=10)
+        wrap = tk.Frame(parent, bg=BG, width=206, height=310)
+        wrap.grid(row=0, column=0, sticky="nsew")
+        wrap.grid_propagate(False)
+        wrap.pack_propagate(False)
+        self.temp_value, self.temp_bar = self._temp_block(wrap, "temp_caption", CYAN)
+        self.gpu_temp_value, self.gpu_temp_bar = self._temp_block(wrap, "temp_gpu_caption", ACCENT, pady=(12, 0))
 
     def _build_fans(self, parent):
         fans = tk.Frame(parent, bg=BG)
@@ -1766,31 +1772,26 @@ class FanControlApp:
             self.last_temp = temp if isinstance(temp, (int, float)) else None
             self.last_gpu_temp = gpu_temp if isinstance(gpu_temp, (int, float)) else None
 
-            # ---- temperature card ----
+            # ---- CPU temperature block ----
             if isinstance(temp, (int, float)):
                 tcol = GREEN if temp < 70 else (AMBER if temp < self.settings["safety_high"] else RED)
-                desc_key = "temp_normal" if temp < 70 else ("temp_warm" if temp < self.settings["safety_high"] else "temp_hot")
-                desc = self.t(desc_key)
                 self.temp_value.configure(text=f"{int(temp)}°C", fg=tcol)
-                self.temp_desc.configure(text=self.t("temp_desc", desc=desc, n=self.settings["safety_high"]), fg=tcol)
-                self._draw_temp_bar(float(temp), tcol)
+                self._draw_temp_bar(self.temp_bar, float(temp), tcol)
                 if st.get("ts") != getattr(self, "_last_history_ts", None):
                     self.history.append((float(st.get("ts")), float(temp)))
                     self._last_history_ts = st.get("ts")
             else:
                 self.temp_value.configure(text="—°C", fg=MUTED)
-                self.temp_desc.configure(text=self.t("temp_nodata"), fg=MUTED)
-                self._draw_temp_bar(None, MUTED)
+                self._draw_temp_bar(self.temp_bar, None, MUTED)
 
-            # ---- GPU temperature row ----
+            # ---- GPU temperature block ----
             if isinstance(gpu_temp, (int, float)):
                 gtcol = GREEN if gpu_temp < 70 else (AMBER if gpu_temp < self.settings["safety_high"] else RED)
-                gdesc_key = "temp_normal" if gpu_temp < 70 else ("temp_warm" if gpu_temp < self.settings["safety_high"] else "temp_hot")
                 self.gpu_temp_value.configure(text=f"{int(gpu_temp)}°C", fg=gtcol)
-                self.gpu_temp_desc.configure(text=self.t("gpu_suffix", desc=self.t(gdesc_key)), fg=gtcol)
+                self._draw_temp_bar(self.gpu_temp_bar, float(gpu_temp), gtcol)
             else:
                 self.gpu_temp_value.configure(text="—°C", fg=MUTED)
-                self.gpu_temp_desc.configure(text=self.t("gpu_nodata"), fg=MUTED)
+                self._draw_temp_bar(self.gpu_temp_bar, None, MUTED)
 
             # ---- fan targets / labels ----
             if isinstance(rpm0, (int, float)):
@@ -1851,10 +1852,9 @@ class FanControlApp:
         else:
             self.pill.configure(text=self.t("pill_offline"), fg=RED)
             self.temp_value.configure(text="—°C", fg=MUTED)
-            self.temp_desc.configure(text=self.t("temp_nodata"), fg=MUTED)
             self.gpu_temp_value.configure(text="—°C", fg=MUTED)
-            self.gpu_temp_desc.configure(text=self.t("gpu_nodata"), fg=MUTED)
-            self._draw_temp_bar(None, MUTED)
+            self._draw_temp_bar(self.temp_bar, None, MUTED)
+            self._draw_temp_bar(self.gpu_temp_bar, None, MUTED)
             self.cpu_rpm_lbl.configure(text="—", fg=MUTED)
             self.gpu_rpm_lbl.configure(text="—", fg=MUTED)
             self.cpu_sub_lbl.configure(text=self.t("rpm_only"))
@@ -1862,14 +1862,15 @@ class FanControlApp:
             self.fan_cpu.set_targets(0, 0)
             self.fan_gpu.set_targets(0, 0)
             self.state_label.configure(text=self.t("status_offline_long"), fg=RED)
+            self.max_rpm_label.configure(text="")
             if hasattr(self, "auto_info"):
                 self.auto_info.configure(text="")
             self.last_temp = None
             self.last_gpu_temp = None
             self._update_curve_summary()
 
-    def _draw_temp_bar(self, temp, color):
-        c = self.temp_bar
+    def _draw_temp_bar(self, canvas, temp, color):
+        c = canvas
         c.delete("all")
         W, H = 176, 10
         bg = "#162233"
