@@ -12,6 +12,7 @@ import atexit
 import ctypes
 import glob
 import logging
+import math
 import os
 import signal
 import subprocess
@@ -24,6 +25,25 @@ from logging.handlers import RotatingFileHandler
 import fan_core as core
 
 LOG = logging.getLogger("fan")
+
+# --------------------------------------------------------------------------
+# Control loop pacing
+# --------------------------------------------------------------------------
+# The ASUS EC/ACPI calls are slow (measured on AsusWinIO64: CPU temp ~0.11 s, one fan RPM ~0.2 s,
+# one PWM write ~0.42 s) and every call blocks the firmware/ACPI path while it runs.  The loop
+# therefore polls each source on its own staggered schedule instead of calling everything on every
+# iteration, and limits how often PWM is written:
+TICK = 0.5               # status/command tick (cheap JSON reads only)
+TEMP_PERIOD = 1.2        # CPU (EC) + GPU (NVML) temperature refresh
+RPM_PERIOD = 2.0         # one fan RPM read per period, fans alternate -> each fan refreshed every 4 s
+TESTMODE_PERIOD = 3.0    # EC test-mode flag check (cheap)
+ASSERT_PERIOD = 60.0     # periodic PWM re-assert while in test mode
+APPLY_MIN_GAP = 2.0      # minimum spacing between small curve/manual PWM updates
+BIG_STEP = 26            # |delta duty| >= ~10% PWM: safety / BOOST / mode jumps apply immediately
+DEADBAND = 5             # ignore smaller curve PWM changes (~2%) to avoid EC write chatter
+SLOW_LOOP = 2.0          # a loop slower than this is logged (rate-limited)
+SLOW_LOG_PERIOD = 60.0
+STATS_PERIOD = 60.0      # periodic summary (loops, EC time, PWM writes)
 
 STOP = False
 HEARTBEAT = [time.time()]
@@ -177,6 +197,17 @@ class FanHardware:
         self._last_service_try = 0.0
         self._sig = {}
         self.nvml = NvmlReader()
+        self.ec_time = 0.0      # total time spent inside slow EC/ACPI DLL calls (stats)
+        self.ec_calls = 0
+
+    def _call(self, fn, *args):
+        """Call a DLL function and account for the time it keeps the EC/ACPI path busy."""
+        t0 = time.perf_counter()
+        try:
+            return fn(*args)
+        finally:
+            self.ec_time += time.perf_counter() - t0
+            self.ec_calls += 1
 
     # ---------- discovery / connect ----------
     def _candidate_dlls(self):
@@ -335,7 +366,7 @@ class FanHardware:
     def read_cpu_temp(self):
         for fn in getattr(self, "_cpu_temp_fns", []):
             try:
-                v = int(fn())
+                v = int(self._call(fn))
             except Exception:
                 continue
             if 5 <= v <= 115:
@@ -353,35 +384,36 @@ class FanHardware:
         # Fallback: ASUS EC GPU sensor functions (some models expose values here).
         for fn in getattr(self, "_gpu_temp_fns", []):
             try:
-                v = int(fn())
+                v = int(self._call(fn))
             except Exception:
                 continue
             if 10 <= v <= 110:
                 return v
         return None
 
+    def read_rpm(self, idx):
+        try:
+            v = int(self._call(self._sig["fan_rpm"], idx))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("HealthyTable_FanRPM(%d): %s" % (idx, exc))
+        return v if 0 <= v <= 15000 else None
+
     def read_rpms(self):
-        rpms = []
-        for idx in range(self.fan_count):
-            try:
-                v = int(self._sig["fan_rpm"](idx))
-            except Exception as exc:  # noqa: BLE001
-                raise RuntimeError("HealthyTable_FanRPM(%d): %s" % (idx, exc))
-            rpms.append(v if 0 <= v <= 15000 else None)
+        rpms = [self.read_rpm(idx) for idx in range(self.fan_count)]
         while len(rpms) < 2:
             rpms.append(None)
         return rpms
 
     def read_test_mode(self):
         try:
-            return int(self._sig["get_tm"]())
+            return int(self._call(self._sig["get_tm"]))
         except Exception:
             return None
 
     # ---------- control ----------
     def enter_test_mode(self):
         try:
-            r = int(self._sig["set_tm"](1))
+            r = int(self._call(self._sig["set_tm"], 1))
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("SetFanTestMode(1): %s" % exc)
         self.test_mode = (r == 1)
@@ -389,7 +421,7 @@ class FanHardware:
 
     def release_auto(self):
         try:
-            r = int(self._sig["set_tm"](0))
+            r = int(self._call(self._sig["set_tm"], 0))
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("SetFanTestMode(0): %s" % exc)
         self.test_mode = False
@@ -398,13 +430,13 @@ class FanHardware:
     def set_duty(self, fan, duty):
         duty = max(0, min(core.MAX_DUTY, int(duty)))
         try:
-            r = int(self._sig["set_duty"](fan, duty))
+            r = int(self._call(self._sig["set_duty"], fan, duty))
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("Set_FanPwmDuty(%d,%d): %s" % (fan, duty, exc))
         if r != 1 and "set_index" in self._sig:
             try:
-                i1 = int(self._sig["set_index"](fan))
-                i2 = int(self._sig["set_duty_cur"](duty))
+                i1 = int(self._call(self._sig["set_index"], fan))
+                i2 = int(self._call(self._sig["set_duty_cur"], duty))
                 if i1 == 1 and i2 == 1:
                     return True
             except Exception:
@@ -455,6 +487,7 @@ class ControlLogic:
         self.bad_reads = 0
         self.curve_pct = {"cpu": None, "gpu": None}
         self.curve_smooth = {"cpu": None, "gpu": None}
+        self.last_update = None
 
     @staticmethod
     def _pick(cpu_temp, gpu_temp):
@@ -488,6 +521,10 @@ class ControlLogic:
         fail-safe operate on the hottest available sensor.
         """
         mode = cfg["mode"]
+        # Time-based smoothing (works with any loop cadence): fast on rising temperature (~2.5 s),
+        # slow on falling temperature (~9 s) so the fan does not surge on short spikes.
+        dt = 1.0 if self.last_update is None else max(0.05, min(5.0, now - self.last_update))
+        self.last_update = now
         temp = self._pick(cpu_temp, gpu_temp)
         tdesc = temp_desc(cpu_temp, gpu_temp)
         if temp is None:
@@ -540,8 +577,8 @@ class ControlLogic:
                 if smooth is None:
                     smooth = float(src)
                 else:
-                    alpha = 0.5 if src > smooth else 0.18
-                    smooth += alpha * (float(src) - smooth)
+                    tau = 2.5 if src > smooth else 9.0
+                    smooth += (1.0 - math.exp(-dt / tau)) * (float(src) - smooth)
                 self.curve_smooth[key] = smooth
                 desired = int(round(core.curve_eval(curve, smooth)))
                 if pct is None:
@@ -662,9 +699,18 @@ def cleanup():
 
 
 def watchdog_loop():
+    last_check = time.time()
     while True:
         time.sleep(5)
-        if time.time() - HEARTBEAT[0] > 20.0:
+        now = time.time()
+        if now - last_check > 15.0:
+            # The system was suspended/hibernated (or this thread was frozen): the control loop
+            # could not run meanwhile. That is not a stall - give it a fresh grace period.
+            last_check = now
+            HEARTBEAT[0] = now
+            continue
+        last_check = now
+        if now - HEARTBEAT[0] > 20.0:
             LOG.error("Watchdog: control loop stalled > 20s; forcing fans to 100% and restarting")
             hw = HW_REF[0]
             try:
@@ -687,6 +733,13 @@ def run():
         LOG.info("Another ASUS Fan Service instance is already running; exiting")
         return 0
 
+    # Background service: stay below normal priority so EC polling never competes with foreground apps.
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:
+        pass
+
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
     atexit.register(cleanup)
@@ -698,8 +751,9 @@ def run():
     HW_REF[0] = hw
     last_seq = 0
     boost = False  # user BOOST is runtime-only, starts OFF when the service starts
-    applied = "init"
+    applied = None  # duties currently written to the fans (tuple); None = not controlling
     last_assert = 0.0
+    last_apply = 0.0
     last_effective = None
     cpu_temp = None
     gpu_temp = None
@@ -719,13 +773,29 @@ def run():
     LOG.info("ASUS Fan Service starting (pid=%d, mode=%s, lang=%s)", os.getpid(), cfg["mode"], cfg.get("language", "auto"))
     threading.Thread(target=watchdog_loop, daemon=True, name="watchdog").start()
 
+    # Pacing state (see TICK / *_PERIOD / ASSERT_PERIOD at the top of the file).
+    next_tick = time.monotonic()
+    next_temp = 0.0
+    next_tm = 0.0
+    next_rpm = 0.0
+    next_assert = 0.0
+    rpm_fan = 0
+    last_slow_log = -SLOW_LOG_PERIOD
+    stat_t0 = next_tick
+    stat_loops = 0
+    stat_max = 0.0
+    stat_ec0 = hw.ec_time
+    stat_calls0 = hw.ec_calls
+    stat_writes = 0
+
     try:
         while not STOP:
             HEARTBEAT[0] = time.time()
-            now = time.time()
             t_loop = time.monotonic()
+            now = time.time()
+            ec_loop0 = hw.ec_time
 
-            # 1) commands / settings / BOOST
+            # 1) commands / settings / BOOST (small JSON read, no EC calls)
             cmd = core.read_json(core.COMMAND_FILE, None)
             cfg, boost, last_seq, want_shutdown = apply_command(cmd, cfg, boost, logic, last_seq)
             if want_shutdown:
@@ -741,62 +811,100 @@ def run():
                 if not hw.try_connect(now):
                     effective = "connecting"
                     write_status(cfg, effective, None, None, [None, None], hw, logic, None, started, boost, last_seq)
-                    time.sleep(0.5)
+                    time.sleep(TICK)
+                    next_tick = time.monotonic()
                     continue
-                applied = "init"
+                applied = None
                 last_assert = 0.0
+                last_apply = 0.0
                 last_effective = None
+                next_temp = next_tm = next_rpm = 0.0
 
             # 3) control step
             try:
-                t_read = time.monotonic()
-                cpu_temp = hw.read_cpu_temp()
-                gpu_temp = hw.read_gpu_temp()
-                t_temp = time.monotonic()
-                mono = time.monotonic()
-                effective, desired = logic.update(cfg, cpu_temp, gpu_temp, mono, boost)
+                # Temperatures on their own cadence: the CPU read is a slow EC call, the GPU read
+                # goes through NVML (fast) or falls back to the EC sensor functions.
+                if t_loop >= next_temp:
+                    cpu_temp = hw.read_cpu_temp()
+                    gpu_temp = hw.read_gpu_temp()
+                    next_temp = t_loop + TEMP_PERIOD
 
-                tm = hw.read_test_mode()
-                if tm is not None:
-                    if hw.test_mode and not tm:
-                        LOG.warning("EC test mode was turned off externally")
-                    hw.test_mode = bool(tm)
+                # EC test-mode flag: cheap read, not needed on every tick.
+                if t_loop >= next_tm:
+                    tm = hw.read_test_mode()
+                    next_tm = t_loop + TESTMODE_PERIOD
+                    if tm is not None:
+                        if hw.test_mode and not tm:
+                            LOG.warning("EC test mode was turned off externally")
+                        hw.test_mode = bool(tm)
+
+                effective, desired = logic.update(cfg, cpu_temp, gpu_temp, t_loop, boost)
 
                 if desired is None:
                     if hw.test_mode:
                         if hw.release_auto():
                             LOG.info("Released fans to EC auto control")
                     applied = None
-                    last_assert = mono
                 else:
-                    need = (applied != desired) or (mono - last_assert >= 2.5)
+                    n = min(hw.fan_count, len(desired))
+                    desired_d = tuple(int(x) for x in desired[:n])
                     if not hw.test_mode:
                         if not hw.enter_test_mode():
                             raise RuntimeError("HealthyTable_SetFanTestMode(1) failed")
                         LOG.info("Entered EC test mode (manual control)")
-                        need = True
-                    if need:
+                        applied = None
+                    if applied is None:
+                        sel = list(range(n))
+                    else:
+                        sel = []
+                        deadband = 1 if cfg["mode"] == core.MODE_MANUAL else DEADBAND
+                        gap_ok = (t_loop - last_apply) >= APPLY_MIN_GAP
+                        for i in range(n):
+                            delta = desired_d[i] - applied[i]
+                            if abs(delta) >= BIG_STEP:
+                                sel.append(i)       # safety / BOOST / mode jumps apply at once
+                            elif abs(delta) >= deadband and gap_ok:
+                                sel.append(i)       # small curve/manual steps: rate-limited
+                        if t_loop >= next_assert:
+                            sel = list(range(n))    # periodic PWM re-assert while in test mode
+                    if sel:
+                        before = applied
                         ok = True
-                        for idx in range(min(hw.fan_count, len(desired))):
-                            if not hw.set_duty(idx, desired[idx]):
+                        for idx in sel:
+                            if not hw.set_duty(idx, desired_d[idx]):
                                 ok = False
-                                LOG.warning("Set_FanPwmDuty(%d, %d) failed", idx, desired[idx])
+                                LOG.warning("Set_FanPwmDuty(%d, %d) failed", idx, desired_d[idx])
                         if not ok:
                             raise RuntimeError("Set_FanPwmDuty failed")
-                        if applied != desired:
-                            LOG.info("Applied target=%s duties=%s (%s)", effective, desired, temp_desc(cpu_temp, gpu_temp))
-                        applied = desired
-                        last_assert = mono
+                        stat_writes += len(sel)
+                        applied = list(desired_d if before is None else before)
+                        for idx in sel:
+                            applied[idx] = desired_d[idx]
+                        applied = tuple(applied)
+                        last_apply = t_loop
+                        if len(sel) == n:
+                            last_assert = t_loop
+                            next_assert = t_loop + ASSERT_PERIOD
+                        if before is None or applied != before:
+                            LOG.info("Applied target=%s duties=%s (%s)", effective, applied, temp_desc(cpu_temp, gpu_temp))
 
-                t_apply = time.monotonic()
-                rpms = hw.read_rpms()
-                t_sensors = time.monotonic()
+                # RPM telemetry: one fan per slot, alternating, so a single 0.2 s EC read happens
+                # every RPM_PERIOD instead of both fans on every loop.
+                if t_loop >= next_rpm:
+                    idx = rpm_fan % max(1, hw.fan_count)
+                    val = hw.read_rpm(idx)
+                    if idx < 2:
+                        rpms[idx] = val
+                    rpm_fan += 1
+                    next_rpm = t_loop + RPM_PERIOD
             except Exception as exc:  # noqa: BLE001
                 hw._fail(exc)
-                applied = "init"
+                applied = None
+                rpms = [None, None]
                 effective = "offline"
                 write_status(cfg, effective, cpu_temp, None, [None, None], hw, logic, None, started, boost, last_seq)
-                time.sleep(0.5)
+                time.sleep(TICK)
+                next_tick = time.monotonic()
                 continue
 
             if effective != last_effective:
@@ -805,12 +913,40 @@ def run():
                 last_effective = effective
 
             write_status(cfg, effective, cpu_temp, gpu_temp, rpms, hw, logic, applied, started, boost, last_seq)
-            t_status = time.monotonic()
-            if t_status - t_loop > 1.3:
-                LOG.info("Slow loop %.2fs (temp %.2f, control %.2f, sensors %.2f, status %.2f)",
-                         t_status - t_loop, t_temp - t_read, t_apply - t_temp, t_sensors - t_apply, t_status - t_sensors)
+            t_done = time.monotonic()
+            loop_dur = t_done - t_loop
+
+            # 4) diagnostics: slow loops (rate-limited) and a periodic performance summary
+            if loop_dur > SLOW_LOOP and (t_loop - last_slow_log) >= SLOW_LOG_PERIOD:
+                last_slow_log = t_loop
+                LOG.info("Slow loop %.2fs (EC calls took %.2fs)", loop_dur, hw.ec_time - ec_loop0)
+
+            stat_loops += 1
+            if loop_dur > stat_max:
+                stat_max = loop_dur
+            if t_done - stat_t0 >= STATS_PERIOD:
+                span = t_done - stat_t0
+                LOG.info("Stats %.0fs: loops=%d avg=%.2fs max=%.2fs, EC busy=%.0f%% (%d calls), PWM writes=%d",
+                         span, stat_loops, span / max(1, stat_loops), stat_max,
+                         (hw.ec_time - stat_ec0) / span * 100.0, hw.ec_calls - stat_calls0, stat_writes)
+                stat_t0 = t_done
+                stat_loops = 0
+                stat_max = 0.0
+                stat_ec0 = hw.ec_time
+                stat_calls0 = hw.ec_calls
+                stat_writes = 0
+
+            # 5) sleep until the next tick (the monotonic schedule keeps the cadence steady even
+            # when a slow EC call overruns a tick)
+            next_tick += TICK
+            t_sleep = time.monotonic()
+            if next_tick <= t_sleep:
+                next_tick = t_sleep
+                delay = 0.0
+            else:
+                delay = min(next_tick - t_sleep, TICK)
             HEARTBEAT[0] = time.time()
-            time.sleep(0.5)
+            time.sleep(delay)
     finally:
         cleanup()
     return 0

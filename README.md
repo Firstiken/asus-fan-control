@@ -131,21 +131,28 @@ fan_gui.py (user)                     fan_service.py (SYSTEM, Task Scheduler "As
   settings) flicker back to stale values.
 - The service loads `AsusWinIO64.dll` from `DriverStore\FileRepository\asussci2.inf_amd64_*`, calls
   `InitializeWinIo()` (requires `SYSTEM`), and if that fails tries to start `ASUSSystemAnalysis`.
-- Control loop (about 0.5–1.5 s): read CPU temperature (ASUS EC), GPU temperature (NVML, fallback EC),
-  fan RPM and test-mode state → decide target (the hottest sensor `max(CPU, GPU)` is used for safety):
+- Control loop: 0.5 s tick for commands/status, and every slow source on its own staggered schedule —
+  the ASUS EC/ACPI calls are expensive (measured: CPU temperature ~0.11 s, one fan RPM ~0.2 s, one PWM
+  write ~0.42 s) and block the firmware path while they run. Temperatures (CPU from the EC, GPU from
+  NVML with EC fallback) are read every 1.2 s, one fan RPM every 2 s (fans alternate → 4 s per fan),
+  the test-mode flag every 3 s. Target selection (the hottest sensor `max(CPU, GPU)` is used for safety):
   - `BOOST` → 100% on both fans, overriding any mode;
   - `auto` → test mode off, stock EC curve;
   - `manual` → configured PWM per fan, safety boost at ≥ 88 °C (CPU or GPU);
   - `curve` → CPU fan PWM from `curve_cpu` on a smoothed CPU temperature, GPU fan PWM from `curve_gpu`
     on a smoothed GPU temperature (GPU falls back to CPU temperature if its sensor is unavailable);
-    smoothing EMA 0.5 up / 0.18 down, 1.5 °C fan-down hysteresis; safety boost at ≥ 88 °C forces both
-    fans to 100%;
+    time-based smoothing (≈2.5 s rising / ≈9 s falling), 1.5 °C fan-down hysteresis; safety boost at ≥ 88 °C
+    forces both fans to 100%;
   - unreadable temperatures (both CPU and GPU) for 3 cycles → fail-safe 100% until readings recover;
   - `link_fans = true` → in Curve and Manual modes both fans receive `max(duty_cpu, duty_gpu)`;
-  then per-fan `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
-  Old configs with `mode = "max"` are migrated to Curve (use BOOST for 100%).
+  then per-fan `SetFanPwmDuty` only for fans whose duty actually changed: changes under ~2% PWM are ignored
+  as jitter, large jumps (BOOST, safety, mode switches, ≥ 10%) apply at once, small curve/manual steps are
+  rate-limited to one write per 2 s, and the PWM is re-asserted every 60 s. `SetFanTestMode(0)` returns
+  control to the EC curve. Old configs with `mode = "max"` are migrated to Curve (use BOOST for 100%).
+  A `Stats` line once a minute logs the loop rate, EC-busy time and PWM writes.
 - On shutdown / uninstall the service leaves test mode and calls `ShutdownWinIo()`, returning fans to
-  BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s.
+  BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s (a suspend/resume
+  gap is not treated as a stall).
 - `atomic_write_json` uses `os.replace`; high-frequency telemetry/commands skip `fsync` so writes do not
   stall on HDD/AV.
 

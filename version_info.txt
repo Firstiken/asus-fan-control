@@ -1,9 +1,9 @@
-# UTF-8
+﻿# UTF-8
 # Windows version resource for ASUSFanControl.exe (PyInstaller --version-file).
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 0, 1, 0),
+    prodvers=(1, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'Firstiken'),
             StringStruct(u'FileDescription', u'ASUS Fan Control'),
-            StringStruct(u'FileVersion', u'1.0.0.0'),
+            StringStruct(u'FileVersion', u'1.0.1.0'),
             StringStruct(u'InternalName', u'ASUSFanControl'),
             StringStruct(u'LegalCopyright', u'MIT License'),
             StringStruct(u'OriginalFilename', u'ASUSFanControl.exe'),
             StringStruct(u'ProductName', u'ASUS Fan Control'),
-            StringStruct(u'ProductVersion', u'1.0.0.0')
+            StringStruct(u'ProductVersion', u'1.0.1.0')
           ]
         )
       ]
