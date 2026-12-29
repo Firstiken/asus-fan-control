@@ -1,0 +1,675 @@
+# -*- coding: utf-8 -*-
+"""ASUS Fan Service - background fan control service for ASUS Fan Control.
+
+Runs as NT AUTHORITY\\SYSTEM (scheduled task) because the ASUS fan interface
+(AsusWinIO64.dll -> AsusSAIO.sys) is only accessible to SYSTEM.
+
+Control paths:
+  * BIOS/EC auto  - test mode off, the embedded controller uses its own curve.
+  * Manual/test   - HealthyTable_SetFanTestMode(1) + Set_FanPwmDuty(fan, 0..255).
+"""
+import atexit
+import ctypes
+import glob
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from ctypes import wintypes
+from logging.handlers import RotatingFileHandler
+
+import fan_core as core
+
+LOG = logging.getLogger("fan")
+
+STOP = False
+HEARTBEAT = [time.time()]
+HW_REF = [None]
+_MUTEX_HANDLE = None
+
+
+# --------------------------------------------------------------------------
+# Logging / single instance
+# --------------------------------------------------------------------------
+def setup_logging():
+    os.makedirs(core.DATA_DIR, exist_ok=True)
+    LOG.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+    fh = RotatingFileHandler(core.LOG_FILE, maxBytes=512 * 1024, backupCount=1, encoding="utf-8")
+    fh.setFormatter(fmt)
+    LOG.addHandler(fh)
+    try:
+        if sys.stderr is not None and sys.stderr.isatty():
+            sh = logging.StreamHandler()
+            sh.setFormatter(fmt)
+            LOG.addHandler(sh)
+    except Exception:
+        pass
+
+
+def acquire_single_instance():
+    """Hold a global mutex so only one service instance runs."""
+    global _MUTEX_HANDLE
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ctypes.set_last_error(0)
+    handle = k32.CreateMutexW(None, False, core.MUTEX_NAME)
+    err = ctypes.get_last_error()
+    if not handle:
+        return False
+    if err == 183:  # ERROR_ALREADY_EXISTS
+        k32.CloseHandle(handle)
+        return False
+    _MUTEX_HANDLE = handle
+    return True
+
+
+# --------------------------------------------------------------------------
+# ASUS fan hardware via AsusWinIO64.dll
+# --------------------------------------------------------------------------
+class FanHardware:
+    def __init__(self):
+        self.dll = None
+        self.dll_path = None
+        self._dir_handles = []
+        self.connected = False
+        self._inited = False
+        self.fan_count = 2
+        self.test_mode = False
+        self.last_error = ""
+        self._last_connect_try = 0.0
+        self._last_service_try = 0.0
+        self._sig = {}
+
+    # ---------- discovery / connect ----------
+    def _candidate_dlls(self):
+        paths = []
+        sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+        try:
+            r = subprocess.run(["sc.exe", "qc", "AsusSAIO"], capture_output=True, text=True, timeout=5,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in (r.stdout or "").splitlines():
+                if "AsusSAIO.sys" in line and ":" in line:
+                    p = line.split(":", 1)[1].strip()
+                    p = p.replace("\\SystemRoot\\", sysroot + "\\").replace("\\??\\", "")
+                    d = os.path.join(os.path.dirname(p), "AsusWinIO64.dll")
+                    if os.path.exists(d) and d not in paths:
+                        paths.append(d)
+        except Exception:
+            pass
+        try:
+            pattern = os.path.join(sysroot, r"System32\DriverStore\FileRepository\asussci2.inf_amd64_*\ASUSSystemAnalysis\AsusWinIO64.dll")
+            found = glob.glob(pattern)
+            found.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            for p in found:
+                if p not in paths:
+                    paths.append(p)
+        except Exception:
+            pass
+        return paths
+
+    def _load_dll(self):
+        if self.dll is not None:
+            return True
+        errors = []
+        for path in self._candidate_dlls():
+            try:
+                try:
+                    self._dir_handles.append(os.add_dll_directory(os.path.dirname(path)))
+                except Exception:
+                    pass
+                self.dll = ctypes.WinDLL(path)
+                self.dll_path = path
+                return True
+            except Exception as exc:  # noqa: BLE001
+                errors.append("%s: %s" % (path, exc))
+                self.dll = None
+        self.last_error = "AsusWinIO64.dll not available" + ((" (" + "; ".join(errors) + ")") if errors else "")
+        return False
+
+    def _start_asus_services(self):
+        """ASUS System Analysis starts AsusSAIO.sys; start it if it is not running."""
+        for svc in ("ASUSSystemAnalysis", "ASUSSystemDiagnosis"):
+            try:
+                subprocess.run(["sc.exe", "start", svc], capture_output=True, timeout=8,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except Exception:
+                pass
+
+    def try_connect(self, now):
+        if self.connected:
+            return True
+        if now - self._last_connect_try < 2.0:
+            return False
+        self._last_connect_try = now
+        if not self._load_dll():
+            return False
+        if self._inited:
+            self.connected = True
+            return True
+        try:
+            fn = self.dll.InitializeWinIo
+            fn.argtypes = []
+            fn.restype = ctypes.c_int
+            res = int(fn())
+        except Exception as exc:  # noqa: BLE001
+            res = 0
+            self.last_error = "InitializeWinIo exception: %s" % exc
+        if res != 1:
+            if not self.last_error:
+                self.last_error = "InitializeWinIo() failed (ASUS service/driver not ready)"
+            if now - self._last_service_try >= 10.0:
+                self._last_service_try = now
+                LOG.info("Fan driver not ready, starting ASUS System Analysis service...")
+                self._start_asus_services()
+            return False
+
+        self._inited = True
+        self.connected = True
+        self.last_error = ""
+        try:
+            self._setup_functions()
+        except Exception as exc:  # noqa: BLE001
+            self._inited = False
+            self.connected = False
+            self.last_error = "Fan API setup failed: %s" % exc
+            return False
+        try:
+            tm = self.read_test_mode()
+            self.test_mode = bool(tm)
+        except Exception:
+            self.test_mode = False
+        LOG.info("Connected: %s | fans=%d | test_mode=%s",
+                 os.path.basename(os.path.dirname(os.path.dirname(self.dll_path))),
+                 self.fan_count, self.test_mode)
+        return True
+
+    def _setup_functions(self):
+        d = self.dll
+
+        def sig(name, argtypes=()):
+            fn = getattr(d, name)
+            fn.argtypes = list(argtypes)
+            fn.restype = ctypes.c_int
+            return fn
+
+        self._sig = {
+            "fan_counts": sig("HealthyTable_FanCounts"),
+            "fan_rpm": sig("HealthyTable_FanRPM", (ctypes.c_int,)),
+            "set_duty": sig("Set_FanPwmDuty", (ctypes.c_int, ctypes.c_int)),
+            "set_tm": sig("HealthyTable_SetFanTestMode", (ctypes.c_int,)),
+            "get_tm": sig("HealthyTable_GetFanTestMode"),
+            "shutdown": sig("ShutdownWinIo"),
+        }
+        if hasattr(d, "HealthyTable_SetFanIndex") and hasattr(d, "HealthyTable_SetFanPwmDuty"):
+            self._sig["set_index"] = sig("HealthyTable_SetFanIndex", (ctypes.c_int,))
+            self._sig["set_duty_cur"] = sig("HealthyTable_SetFanPwmDuty", (ctypes.c_int,))
+        count = int(self._sig["fan_counts"]())
+        self.fan_count = max(1, min(2, count if count > 0 else 2))
+        self._cpu_temp_fns = []
+        for name in ("HealthyTable_Read_Cpu_Temperature", "Thermal_Read_Cpu_Temperature"):
+            if hasattr(d, name):
+                try:
+                    self._cpu_temp_fns.append(sig(name))
+                except Exception:
+                    pass
+        self._gpu_temp_fns = []
+        for name in ("Thermal_Read_GpuTS1L_Temperature", "Thermal_Read_GpuTS1R_Temperature",
+                     "Thermal_Read_GpuVram_Temperature", "Thermal_Read_GpuVrm_Temperature"):
+            if hasattr(d, name):
+                try:
+                    self._gpu_temp_fns.append(sig(name))
+                except Exception:
+                    pass
+
+    def _fail(self, exc):
+        self.last_error = "IO error: %s" % exc
+        LOG.warning("Fan driver IO error: %s", exc)
+        self.connected = False
+        self.test_mode = False
+        try:
+            if self._inited and "shutdown" in self._sig:
+                self._sig["shutdown"]()
+        except Exception:
+            pass
+        self._inited = False
+
+    # ---------- sensors ----------
+    def read_cpu_temp(self):
+        for fn in getattr(self, "_cpu_temp_fns", []):
+            try:
+                v = int(fn())
+            except Exception:
+                continue
+            if 5 <= v <= 115:
+                return v
+        return None
+
+    def read_gpu_temp(self):
+        for fn in getattr(self, "_gpu_temp_fns", []):
+            try:
+                v = int(fn())
+            except Exception:
+                continue
+            if 10 <= v <= 110:
+                return v
+        return None
+
+    def read_rpms(self):
+        rpms = []
+        for idx in range(self.fan_count):
+            try:
+                v = int(self._sig["fan_rpm"](idx))
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError("HealthyTable_FanRPM(%d): %s" % (idx, exc))
+            rpms.append(v if 0 <= v <= 15000 else None)
+        while len(rpms) < 2:
+            rpms.append(None)
+        return rpms
+
+    def read_test_mode(self):
+        try:
+            return int(self._sig["get_tm"]())
+        except Exception:
+            return None
+
+    # ---------- control ----------
+    def enter_test_mode(self):
+        try:
+            r = int(self._sig["set_tm"](1))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("SetFanTestMode(1): %s" % exc)
+        self.test_mode = (r == 1)
+        return self.test_mode
+
+    def release_auto(self):
+        try:
+            r = int(self._sig["set_tm"](0))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("SetFanTestMode(0): %s" % exc)
+        self.test_mode = False
+        return r == 1
+
+    def set_duty(self, fan, duty):
+        duty = max(0, min(core.MAX_DUTY, int(duty)))
+        try:
+            r = int(self._sig["set_duty"](fan, duty))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("Set_FanPwmDuty(%d,%d): %s" % (fan, duty, exc))
+        if r != 1 and "set_index" in self._sig:
+            try:
+                i1 = int(self._sig["set_index"](fan))
+                i2 = int(self._sig["set_duty_cur"](duty))
+                if i1 == 1 and i2 == 1:
+                    return True
+            except Exception:
+                pass
+        return r == 1
+
+    def shutdown(self):
+        try:
+            if self._inited and self.connected:
+                try:
+                    self.release_auto()
+                except Exception:
+                    pass
+            if self._inited and "shutdown" in self._sig:
+                self._sig["shutdown"]()
+        except Exception:
+            pass
+        finally:
+            self._inited = False
+            self.connected = False
+            self.test_mode = False
+
+
+# --------------------------------------------------------------------------
+# Control logic
+# --------------------------------------------------------------------------
+class ControlLogic:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.safety = False
+        self.safety_below_since = None
+        self.fail_safe = False
+        self.bad_reads = 0
+        self.curve_pct = None
+        self.curve_smooth = None
+
+    def _update_safety(self, cfg, temp, now, label):
+        if temp is None:
+            return
+        if not self.safety:
+            if temp >= cfg["safety_high"]:
+                self.safety = True
+                self.safety_below_since = None
+                LOG.info("%s safety boost ON (CPU %s C >= %s C)", label, temp, cfg["safety_high"])
+        else:
+            if temp <= cfg["safety_low"]:
+                if self.safety_below_since is None:
+                    self.safety_below_since = now
+                elif now - self.safety_below_since >= 3.0:
+                    self.safety = False
+                    self.safety_below_since = None
+                    LOG.info("%s safety boost OFF (CPU %s C)", label, temp)
+            else:
+                self.safety_below_since = None
+
+    def update(self, cfg, temp, now, boost=False):
+        """Return (effective, target). target is None for EC auto or (duty_cpu, duty_gpu)."""
+        mode = cfg["mode"]
+        if temp is None:
+            self.bad_reads += 1
+            if self.bad_reads >= 3 and not self.fail_safe:
+                self.fail_safe = True
+                LOG.error("CPU temperature unreadable -> FAIL-SAFE: fans 100%%")
+        else:
+            self.bad_reads = 0
+            if self.fail_safe and temp <= cfg["safety_low"]:
+                self.fail_safe = False
+                LOG.info("FAIL-SAFE released (CPU %s C)", temp)
+                self.safety_below_since = None
+
+        if self.fail_safe:
+            return "failsafe", (core.MAX_DUTY, core.MAX_DUTY)
+
+        # User BOOST overrides any mode (toggle button / hotkey).
+        if boost:
+            return "boost", (core.MAX_DUTY, core.MAX_DUTY)
+
+        if mode == core.MODE_AUTO:
+            self.safety = False
+            self.safety_below_since = None
+            self.curve_pct = None
+            self.curve_smooth = None
+            return "auto", None
+
+        if mode == core.MODE_MAX:
+            self.safety = False
+            self.safety_below_since = None
+            return "max", (core.MAX_DUTY, core.MAX_DUTY)
+
+        if mode == core.MODE_MANUAL:
+            self._update_safety(cfg, temp, now, "Manual mode")
+            if self.safety:
+                return "safety", (core.MAX_DUTY, core.MAX_DUTY)
+            return "manual", (core.pct_to_duty(cfg["manual_cpu"]), core.pct_to_duty(cfg["manual_gpu"]))
+
+        # Custom fan curve profile (drives both fans from CPU temperature).
+        self._update_safety(cfg, temp, now, "Curve mode")
+        curve = cfg["curve"]
+        if temp is not None:
+            if self.curve_smooth is None:
+                self.curve_smooth = float(temp)
+            else:
+                alpha = 0.5 if temp > self.curve_smooth else 0.18
+                self.curve_smooth += alpha * (float(temp) - self.curve_smooth)
+            desired = int(round(core.curve_eval(curve, self.curve_smooth)))
+            if self.curve_pct is None:
+                self.curve_pct = desired
+            elif desired > self.curve_pct:
+                self.curve_pct = desired
+            elif desired < self.curve_pct:
+                # 1.5 C hysteresis on fan-down steps to avoid PWM jitter.
+                down = int(round(core.curve_eval(curve, min(100.0, self.curve_smooth + 1.5))))
+                if down < self.curve_pct:
+                    self.curve_pct = max(down, desired)
+            self.curve_pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, self.curve_pct))
+        pct = self.curve_pct if self.curve_pct is not None else int(curve[0][1])
+        duty = core.pct_to_duty(pct)
+        if self.safety:
+            return "safety", (core.MAX_DUTY, core.MAX_DUTY)
+        return "curve", (duty, duty)
+
+
+# --------------------------------------------------------------------------
+# Status / command helpers
+# --------------------------------------------------------------------------
+def write_status(cfg, effective, temp, gpu_temp, rpms, hw, logic, applied, started, boost=False, cmd_seq=0, extra=None):
+    status = {
+        "ts": time.time(),
+        "pid": os.getpid(),
+        "connected": bool(hw.connected),
+        "mode": cfg["mode"],
+        "effective": effective,
+        "boost": bool(boost),
+        "cmd_seq": int(cmd_seq),
+        "cpu_temp": temp,
+        "gpu_temp": gpu_temp,
+        "cpu_rpm": rpms[0] if rpms else None,
+        "gpu_rpm": rpms[1] if (rpms and len(rpms) > 1) else None,
+        "cpu_pct": core.duty_to_pct(applied[0]) if (isinstance(applied, tuple) and hw.connected) else None,
+        "gpu_pct": core.duty_to_pct(applied[1]) if (isinstance(applied, tuple) and len(applied) > 1 and hw.connected) else None,
+        "curve_pct": int(round(logic.curve_pct)) if (logic is not None and logic.curve_pct is not None) else None,
+        "test_mode": bool(hw.test_mode),
+        "fail_safe": bool(logic.fail_safe) if logic else False,
+        "fan_count": hw.fan_count,
+        "settings": core.copy_settings(cfg),
+        "last_error": hw.last_error or None,
+        "uptime": int(time.time() - started),
+    }
+    if extra:
+        status.update(extra)
+    core.atomic_write_json(core.STATUS_FILE, status, sync=False)
+
+
+def apply_command(cmd, cfg, boost, logic, last_seq):
+    """Returns (cfg, boost, last_seq, shutdown_requested)."""
+    if not isinstance(cmd, dict):
+        return cfg, boost, last_seq, False
+    try:
+        seq = int(cmd.get("seq", 0))
+    except (TypeError, ValueError):
+        seq = 0
+    if seq <= last_seq:
+        return cfg, boost, last_seq, False
+    last_seq = seq
+    if cmd.get("shutdown"):
+        LOG.info("Shutdown command received")
+        return cfg, boost, last_seq, True
+    if "boost" in cmd:
+        new_boost = bool(cmd["boost"])
+        if new_boost != boost:
+            LOG.info("BOOST %s (user)", "ON" if new_boost else "OFF")
+            boost = new_boost
+    raw = cmd.get("settings") if isinstance(cmd.get("settings"), dict) else cmd
+    new_cfg = core.sanitize_settings(raw, cfg)
+    if new_cfg != cfg:
+        LOG.info("Settings updated: mode=%s manual=%s/%s hotkey=%s lang=%s curve=%s",
+                 new_cfg["mode"], new_cfg["manual_cpu"], new_cfg["manual_gpu"], new_cfg["hotkey"],
+                 new_cfg.get("language", "auto"),
+                 " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve"]))
+        logic.reset()
+        cfg = new_cfg
+        core.atomic_write_json(core.CONFIG_FILE, cfg)
+    return cfg, boost, last_seq, False
+
+
+# --------------------------------------------------------------------------
+# Watchdog / signals / cleanup
+# --------------------------------------------------------------------------
+def on_signal(signum, frame):
+    global STOP
+    STOP = True
+
+
+_CLEANED = [False]
+
+
+def cleanup():
+    if _CLEANED[0]:
+        return
+    _CLEANED[0] = True
+    hw = HW_REF[0]
+    if hw is not None:
+        try:
+            hw.shutdown()
+        except Exception:
+            pass
+    LOG.info("ASUS Fan Service stopped; EC returned to BIOS auto control")
+
+
+def watchdog_loop():
+    while True:
+        time.sleep(5)
+        if time.time() - HEARTBEAT[0] > 20.0:
+            LOG.error("Watchdog: control loop stalled > 20s; forcing fans to 100%% and restarting")
+            hw = HW_REF[0]
+            try:
+                if hw is not None and hw.connected:
+                    hw.set_duty(0, core.MAX_DUTY)
+                    if hw.fan_count > 1:
+                        hw.set_duty(1, core.MAX_DUTY)
+            except Exception:
+                pass
+            os._exit(2)
+
+
+# --------------------------------------------------------------------------
+# Main loop
+# --------------------------------------------------------------------------
+def run():
+    global STOP
+    setup_logging()
+    if not acquire_single_instance():
+        LOG.info("Another ASUS Fan Service instance is already running; exiting")
+        return 0
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+    atexit.register(cleanup)
+
+    started = time.time()
+    cfg = core.sanitize_settings(core.read_json(core.CONFIG_FILE, {}))
+    logic = ControlLogic()
+    hw = FanHardware()
+    HW_REF[0] = hw
+    last_seq = 0
+    boost = False  # user BOOST is runtime-only, starts OFF when the service starts
+    applied = "init"
+    last_assert = 0.0
+    last_effective = None
+    temp = None
+    gpu_temp = None
+    rpms = [None, None]
+    effective = "connecting"
+
+    # A stale "shutdown" command left by a previous run (e.g. CLI stop) must not
+    # make every keep-alive restart exit immediately.
+    startup_cmd = core.read_json(core.COMMAND_FILE, None)
+    if isinstance(startup_cmd, dict) and startup_cmd.get("shutdown"):
+        try:
+            os.remove(core.COMMAND_FILE)
+            LOG.info("Removed stale shutdown command")
+        except OSError:
+            pass
+
+    LOG.info("ASUS Fan Service starting (pid=%d, mode=%s, lang=%s)", os.getpid(), cfg["mode"], cfg.get("language", "auto"))
+    threading.Thread(target=watchdog_loop, daemon=True, name="watchdog").start()
+
+    try:
+        while not STOP:
+            HEARTBEAT[0] = time.time()
+            now = time.time()
+            t_loop = time.monotonic()
+
+            # 1) commands / settings / BOOST
+            cmd = core.read_json(core.COMMAND_FILE, None)
+            cfg, boost, last_seq, want_shutdown = apply_command(cmd, cfg, boost, logic, last_seq)
+            if want_shutdown:
+                try:
+                    os.remove(core.COMMAND_FILE)
+                except OSError:
+                    pass
+                STOP = True
+                break
+
+            # 2) connection
+            if not hw.connected:
+                if not hw.try_connect(now):
+                    effective = "connecting"
+                    write_status(cfg, effective, None, None, [None, None], hw, logic, None, started, boost, last_seq)
+                    time.sleep(0.5)
+                    continue
+                applied = "init"
+                last_assert = 0.0
+                last_effective = None
+
+            # 3) control step
+            try:
+                t_read = time.monotonic()
+                temp = hw.read_cpu_temp()
+                t_temp = time.monotonic()
+                mono = time.monotonic()
+                effective, desired = logic.update(cfg, temp, mono, boost)
+
+                tm = hw.read_test_mode()
+                if tm is not None:
+                    if hw.test_mode and not tm:
+                        LOG.warning("EC test mode was turned off externally")
+                    hw.test_mode = bool(tm)
+
+                if desired is None:
+                    if hw.test_mode:
+                        if hw.release_auto():
+                            LOG.info("Released fans to EC auto control")
+                    applied = None
+                    last_assert = mono
+                else:
+                    need = (applied != desired) or (mono - last_assert >= 2.5)
+                    if not hw.test_mode:
+                        if not hw.enter_test_mode():
+                            raise RuntimeError("HealthyTable_SetFanTestMode(1) failed")
+                        LOG.info("Entered EC test mode (manual control)")
+                        need = True
+                    if need:
+                        ok = True
+                        for idx in range(min(hw.fan_count, len(desired))):
+                            if not hw.set_duty(idx, desired[idx]):
+                                ok = False
+                                LOG.warning("Set_FanPwmDuty(%d, %d) failed", idx, desired[idx])
+                        if not ok:
+                            raise RuntimeError("Set_FanPwmDuty failed")
+                        if applied != desired:
+                            LOG.info("Applied target=%s duties=%s (CPU %s C)", effective, desired, temp)
+                        applied = desired
+                        last_assert = mono
+
+                t_apply = time.monotonic()
+                gpu_temp = hw.read_gpu_temp()
+                rpms = hw.read_rpms()
+                t_sensors = time.monotonic()
+            except Exception as exc:  # noqa: BLE001
+                hw._fail(exc)
+                applied = "init"
+                effective = "offline"
+                write_status(cfg, effective, temp, None, [None, None], hw, logic, None, started, boost, last_seq)
+                time.sleep(0.5)
+                continue
+
+            if effective != last_effective:
+                LOG.info("State: %s -> %s (CPU %s C, fans %s/%s RPM)",
+                         last_effective, effective, temp, rpms[0], rpms[1])
+                last_effective = effective
+
+            write_status(cfg, effective, temp, gpu_temp, rpms, hw, logic, applied, started, boost, last_seq)
+            t_status = time.monotonic()
+            if t_status - t_loop > 1.3:
+                LOG.info("Slow loop %.2fs (temp %.2f, control %.2f, sensors %.2f, status %.2f)",
+                         t_status - t_loop, t_temp - t_read, t_apply - t_temp, t_sensors - t_apply, t_status - t_sensors)
+            HEARTBEAT[0] = time.time()
+            time.sleep(0.5)
+    finally:
+        cleanup()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

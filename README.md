@@ -1,0 +1,185 @@
+# ASUS Fan Control
+
+**Русская версия: [README.ru.md](README.ru.md)**
+
+A lightweight Windows 11 fan-control app for ASUS laptops with the `AsusWinIO64.dll` / `AsusSAIO.sys`
+interface (ASUS System Control Interface). It gives you a modern FanControl / Armoury Crate–style UI:
+two animated fans, live temperature and RPM, a **BOOST** button with a global hotkey, a drag-and-drop
+8-point fan curve, manual PWM, BIOS auto mode and overheat protection.
+
+> Not affiliated with ASUSTeK Computer Inc. Use at your own risk.
+
+## Features
+
+- **Two animated fans** (CPU and GPU) with smooth 60 fps rotation, progress rings, RPM/PWM readouts
+  and a glowing pulsing **BOOST** state.
+- **BOOST**: one click or a global hotkey (default `Ctrl+Alt+B`) forces both fans to 100%. The hotkey is
+  reassignable in the app (click the hotkey field, press a combination; single `F1`–`F12` is allowed).
+  Works while the window is open or hidden in the tray.
+- **Curve (profile) mode**: an 8-point draggable curve (CPU temperature → PWM %), four presets
+  (Quiet, Balanced, Turbo, Auto-protect), live operating point, safety line, and labels that avoid
+  overlapping.
+- **Manual mode**: independent CPU/GPU PWM sliders (30–100%) with a sync option.
+- **Max 100%** and **Auto (BIOS)** modes.
+- **Safety**: in Curve and Manual modes both fans are forced to 100% at ≥ 88 °C and released after
+  cooling to ≤ 80 °C (3 s). If the CPU temperature sensor is unreadable, fail-safe forces 100%.
+- **System tray**: closing the window hides it to tray; the hotkey and BOOST keep working. Single
+  instance.
+- **Languages**: Russian and English — switch with the **RU / EN** buttons in the header. `auto` follows
+  the Windows display language.
+- **ASUS Fan Service**: a small background service (Windows Task Scheduler, `SYSTEM`) that does the
+  actual EC control, so fan curves and protection keep running even when the GUI is closed.
+
+## Requirements
+
+- Windows 10/11 x64.
+- ASUS laptop exposing `AsusWinIO64.dll` and the `AsusSAIO` driver (ASUS System Control Interface v3 /
+  `ASUSSystemAnalysis` service). The app works through the EC test mode: `HealthyTable_SetFanTestMode(1)`
+  + `Set_FanPwmDuty(fan, 0..255)`.
+- Python 3.10+ (64-bit) with `tkinter` (included in the python.org installer).
+- Optional (for the tray icon): `pip install -r requirements.txt` (`pystray`, `pillow`). Without them the
+  app works without a tray icon.
+
+## Install
+
+Run from an elevated PowerShell (or right-click `install.ps1` → *Run with PowerShell*; it will request
+elevation):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer:
+
+1. Finds `pythonw.exe` (or use `-PythonPath C:\Path\python.exe`), checks syntax and `tkinter`.
+2. Stops an older running service cleanly (returns fans to the EC auto curve).
+3. Removes the legacy `AsusFanControlDaemon` task if present and registers the **`AsusFanService`**
+   scheduled task: runs `fan_service.py` as `SYSTEM` at Windows startup and every minute as a keep-alive
+   (multiple instances are ignored; the service also holds a global mutex).
+4. Starts `ASUSSystemAnalysis` / `ASUSSystemDiagnosis` if needed (they bring up `AsusSAIO`).
+5. Waits for the service to connect and prints `INSTALL OK: ...`.
+6. Creates the **ASUS Fan Control** desktop shortcut (`pythonw.exe fan_gui.py`, no console).
+
+The service starts in **Curve → Balanced** mode. Open the desktop shortcut to control it.
+
+## Using the app
+
+- **Center**: CPU and GPU fans. Rotation speed follows real RPM; rings show PWM; BOOST turns them hot
+  orange with a pulse.
+- **Left card**: CPU temperature, colour status, bar with the 88 °C safety mark, current state, max RPM
+  seen.
+- **Right card**: **BOOST** button and hotkey editor.
+- **Tabs**: Curve (profile), Auto (BIOS), Manual, Max 100%.
+- **Curve tab**: pick a preset or drag the 8 points (X: 30–100 °C, Y: 20–100%, neighbors stay ≥ 2 °C
+  apart). Changes apply automatically (~0.3 s after release) and are saved to `data/config.json`.
+  The dashed red line is the safety threshold; the cyan dot/crosshair shows the current CPU temperature
+  and calculated percentage (the numeric value is shown above the graph, so nothing overlaps).
+- **RU / EN** buttons switch the interface language instantly.
+- **Closing the window (X)** hides it to the tray; use the tray menu → *Exit* to quit the GUI (the
+  service keeps running).
+
+## How it works
+
+```
+fan_gui.py (user)                     fan_service.py (SYSTEM, Task Scheduler "AsusFanService")
+  reads  data/status.json        <--    writes telemetry ~1×/s (cmd_seq, temp, RPM, PWM, mode, boost)
+  writes data/command.json       -->    applies settings / boost / shutdown (seq-based)
+  hotkey (RegisterHotKey) + tray        AsusWinIO64.dll -> AsusSAIO.sys -> EC test mode / PWM
+```
+
+- The GUI never touches the hardware; the service does. Closing the GUI does not stop fan control
+  (only the global hotkey and tray belong to the GUI).
+- Commands carry a `seq` number; the service echoes the last applied `seq` as `cmd_seq` in the status.
+  The GUI ignores status older than its latest command, so a slow service cycle cannot make BOOST (or
+  settings) flicker back to stale values.
+- The service loads `AsusWinIO64.dll` from `DriverStore\FileRepository\asussci2.inf_amd64_*`, calls
+  `InitializeWinIo()` (requires `SYSTEM`), and if that fails tries to start `ASUSSystemAnalysis`.
+- Control loop (about 0.5–1.5 s): read CPU temperature, fan RPM and test-mode state → decide target:
+  - `BOOST` → 100% on both fans, overriding any mode;
+  - `auto` → test mode off, stock EC curve;
+  - `max` → 100%;
+  - `manual` → configured PWM per fan, safety boost at ≥ 88 °C;
+  - `curve` → PWM from the 8-point curve on a smoothed temperature (EMA 0.5 up / 0.18 down, 1.5 °C
+    fan-down hysteresis), safety boost at ≥ 88 °C;
+  - unreadable temperature for 3 cycles → fail-safe 100% until readings recover;
+  then `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
+- On shutdown / uninstall the service leaves test mode and calls `ShutdownWinIo()`, returning fans to
+  BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s.
+- `atomic_write_json` uses `os.replace`; high-frequency telemetry/commands skip `fsync` so writes do not
+  stall on HDD/AV.
+
+### Files
+
+```
+asus-fan-control/
+├── fan_core.py       constants, curve/preset helpers, hotkey parsing, atomic JSON
+├── fan_service.py    ASUS Fan Service (SYSTEM): driver, curve, BOOST, safety, telemetry
+├── fan_gui.py        tkinter GUI: animated fans, curve editor, BOOST, hotkey, tray, RU/EN
+├── fan_cli.py        console client
+├── fan.ico / fan.png application icon (multi-size 16–256 px) and PNG
+├── make_icon.py      regenerates fan.ico / fan.png (Pillow)
+├── install.ps1       installs the scheduled task and desktop shortcut
+├── uninstall.ps1     stops the service, removes the task, shortcut and data
+├── requirements.txt  optional GUI packages (pystray, pillow)
+├── LICENSE           MIT
+└── data/             runtime: status.json, command.json, config.json, service.log, gui_error.log
+```
+
+## CLI
+
+```powershell
+$py = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
+& $py .\fan_cli.py status
+& $py .\fan_cli.py mode curve|auto|manual|max
+& $py .\fan_cli.py preset quiet|balanced|turbo|protect
+& $py .\fan_cli.py boost on|off|toggle
+& $py .\fan_cli.py set manual_cpu=50 manual_gpu=50 safety_high=88 hotkey=Ctrl+Alt+B language=en
+& $py .\fan_cli.py curve "30:25,45:30,58:38,68:48,75:58,81:70,87:88,92:100"
+& $py .\fan_cli.py off            # same as mode auto
+& $py .\fan_cli.py shutdown       # stops the service; the scheduled task starts it again within ~1 min
+```
+
+## Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+```
+
+Stops ASUS Fan Service (fans return to the EC auto curve), removes the `AsusFanService` task (and legacy
+`AsusFanControlDaemon`), the desktop shortcut and `data/`. Delete the folder afterwards if you wish.
+
+## Tested behaviour
+
+Tested on an ASUS laptop with `AsusWinIO64.dll` (API 1.1) from the `asussci2` driver package:
+
+- Stock EC curve under load: ~4,400–4,800 RPM (~68% PWM) at 87–91 °C.
+- EC test mode at PWM 255: both fans ~6,040–6,210 RPM (full speed in ~2 s); PWM 128 → ~3,750 RPM.
+- Presets, point dragging, all modes (`curve/auto/manual/max`), safety boost 88→100% and back, BOOST
+  via button and global hotkey (including when hidden to tray), hotkey reassignment, language switch
+  RU↔EN, hide-to-tray, service keep-alive restart, install/uninstall/upgrade.
+- Animation: two fans, 119 consecutive frames — average **16.49 ms** (~60.6 FPS), max **17.71 ms**, no
+  frame above 20 ms; blade step 5.1° at 6,000 RPM (max 10.7° even on a late frame), so rotation never
+  strobes or jumps.
+- GPU temperature is not exposed by the available DLL functions on the tested machine (returns 0), so
+  the curve/safety logic uses CPU temperature and drives both fans.
+
+If the CPU still sits near 90–95 °C under heavy load at 100% fan speed, the cooling system needs
+cleaning / new thermal paste — software cannot fix that, but the fans will no longer stay stuck at 68%.
+
+## Safety notes
+
+- Direct EC PWM through the official ASUS driver in test mode. This is not an official ASUS tool.
+- The hotkey and tray live in the GUI process; the curve, manual mode and safety work regardless.
+- While hidden in tray or minimized the animation stops to save CPU.
+- If you set a low manual PWM, remember the 88 °C safety override. Do not stop the service in manual
+  mode at low RPM.
+- A hard crash of the service while in test mode may leave fans at the last PWM until the task restarts
+  the service (within a minute) or the machine reboots.
+- After the service writes a config once, the language is stored in `data/config.json`
+  (`"language": "auto" | "ru" | "en"`).
+
+## Credits
+
+Ideas and API names were informed by open-source community projects: G-Helper (`AsusACPI.cs`),
+`tuf-fan-control` (SelenStudio), `asus-fan-max` (Adam1290-0), `asus-fan-control-ec` (Keyitdev).
+`pystray` and `Pillow` are used for the optional tray icon and icon generation.

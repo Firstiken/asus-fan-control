@@ -1,0 +1,17 @@
+# Runtime data (status/command/config/logs)
+data/
+*.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments / local tooling
+.venv/
+venv/
+.idea/
+.vscode/
+
+# OS junk
+Thumbs.db
+desktop.ini

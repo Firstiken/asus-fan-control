@@ -1,0 +1,4 @@
+# Optional GUI extras for ASUS Fan Control:
+#   pystray + pillow -> system tray icon (the app also works without them)
+pystray>=0.19.5
+pillow>=10.0
