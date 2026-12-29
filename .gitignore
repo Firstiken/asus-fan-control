@@ -6,6 +6,11 @@ data/
 __pycache__/
 *.py[cod]
 
+# PyInstaller build output (the release .exe is attached to GitHub Releases)
+build/
+dist/
+*.spec
+
 # Virtual environments / local tooling
 .venv/
 venv/

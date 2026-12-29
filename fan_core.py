@@ -3,15 +3,25 @@
 import json
 import os
 import re
+import sys
 import time
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # PyInstaller build (ASUSFanControl.exe): runtime data lives next to the .exe so that the GUI
+    # and the SYSTEM service share it, while bundled resources come from the temporary _MEI folder.
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, "_MEIPASS", BASE_DIR)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = BASE_DIR
 DATA_DIR = os.path.join(BASE_DIR, "data")
 STATUS_FILE = os.path.join(DATA_DIR, "status.json")
 COMMAND_FILE = os.path.join(DATA_DIR, "command.json")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 LOG_FILE = os.path.join(DATA_DIR, "service.log")
-ICON_FILE = os.path.join(BASE_DIR, "fan.ico")
+ICON_FILE = os.path.join(BUNDLE_DIR, "fan.ico")
+if not os.path.exists(ICON_FILE):
+    ICON_FILE = os.path.join(BASE_DIR, "fan.ico")
 
 # Background fan service (runs as SYSTEM via Task Scheduler).
 TASK_NAME = "AsusFanService"

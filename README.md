@@ -43,13 +43,30 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
 - **ASUS Fan Service**: a small background service (Windows Task Scheduler, `SYSTEM`) that does the
   actual EC control, so fan curves and protection keep running even when the GUI is closed.
 
+## Download the ready .exe
+
+The prebuilt Windows 10/11 x64 package is in
+**[Releases](https://github.com/Firstiken/asus-fan-control/releases/latest)** — no Python installation needed:
+
+1. Download `ASUSFanControl.exe` and `install_exe.ps1` into one folder (e.g. `C:\ASUSFanControl`).
+2. Run `install_exe.ps1` (right-click → *Run with PowerShell*; it requests elevation itself). It registers
+   the `ASUSFanService` background task (`ASUSFanControl.exe --service` as `SYSTEM`) and creates the
+   **ASUS Fan Control** desktop shortcut.
+3. Start the app from the shortcut.
+
+Settings and logs live in `data/` next to the `.exe`. To remove everything, run `uninstall_exe.ps1` from the
+same folder (stops the service, returns fans to the EC curve, removes the task, shortcut and `data/`).
+
+> The build is not code-signed, so SmartScreen may warn on first launch — click *More info* → *Run anyway*.
+
 ## Requirements
 
 - Windows 10/11 x64.
 - ASUS laptop exposing `AsusWinIO64.dll` and the `AsusSAIO` driver (ASUS System Control Interface v3 /
   `ASUSSystemAnalysis` service). The app works through the EC test mode: `HealthyTable_SetFanTestMode(1)`
   + `Set_FanPwmDuty(fan, 0..255)`.
-- Python 3.10+ (64-bit) with `tkinter` (included in the python.org installer).
+- For the ready `.exe` build: nothing else — Python is not required.
+- For running from source: Python 3.10+ (64-bit) with `tkinter` (included in the python.org installer).
 - Recommended: `pip install -r requirements.txt` (`pystray`, `pillow`). Pillow renders the anti-aliased
   fan artwork and the tray icon; without it the app falls back to a simpler vector fan and runs without a
   tray icon.
@@ -140,11 +157,16 @@ asus-fan-control/
 ├── fan_service.py    ASUS Fan Service (SYSTEM): driver, curve, BOOST, safety, telemetry
 ├── fan_gui.py        tkinter GUI: animated fans, curve editor, BOOST, hotkey, tray, RU/EN
 ├── fan_art.py        pre-rendered anti-aliased fan artwork (Pillow)
+├── fan_exe.py        entry point of ASUSFanControl.exe (GUI, or --service)
 ├── fan_cli.py        console client
 ├── fan.ico / fan.png application icon (multi-size 16–256 px) and PNG
 ├── make_icon.py      regenerates fan.ico / fan.png (Pillow)
-├── install.ps1       installs the scheduled task and desktop shortcut
-├── uninstall.ps1     stops the service, removes the task, shortcut and data
+├── install.ps1       source install: scheduled task (pythonw fan_service.py) and desktop shortcut
+├── uninstall.ps1     source uninstall: stops the service, removes the task, shortcut and data
+├── install_exe.ps1   same for the standalone ASUSFanControl.exe build (exe --service as SYSTEM)
+├── uninstall_exe.ps1 same for the standalone ASUSFanControl.exe build
+├── build_exe.ps1     builds dist\ASUSFanControl.exe with PyInstaller
+├── version_info.txt  Windows version resource for the .exe
 ├── requirements.txt  recommended GUI packages (pystray, pillow)
 ├── LICENSE           MIT
 └── data/             runtime: status.json, command.json, config.json, service.log, gui_error.log

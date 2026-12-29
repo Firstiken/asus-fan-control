@@ -43,13 +43,32 @@ Armoury Crate: два анимированных вентилятора, тем�
 - **ASUS Fan Service**: фоновый сервис (задача планировщика Windows, `SYSTEM`), который управляет
   контроллером EC. Кривая и защита работают даже при закрытом окне.
 
+## Скачать готовый .exe
+
+Готовая сборка для Windows 10/11 x64 лежит в разделе
+**[Releases](https://github.com/Firstiken/asus-fan-control/releases/latest)** — Python устанавливать не нужно:
+
+1. Скачайте `ASUSFanControl.exe` и `install_exe.ps1` в одну папку (например, `C:\ASUSFanControl`).
+2. Запустите `install_exe.ps1` (правый клик → «Выполнить с помощью PowerShell»; скрипт сам запросит права
+   администратора). Он зарегистрирует фоновый сервис `ASUSFanService` (`ASUSFanControl.exe --service` от
+   `SYSTEM`) и создаст ярлык «ASUS Fan Control» на рабочем столе.
+3. Запускайте программу ярлыком. Сам `ASUSFanControl.exe` можно запускать и без установки — тогда он
+   работает как обычное окно без фонового сервиса.
+
+Настройки и логи хранятся в папке `data/` рядом с `.exe`. Удаление — `uninstall_exe.ps1` из той же папки
+(останавливает сервис, возвращает вентиляторы к кривой EC, убирает задачу, ярлык и `data/`).
+
+> Сборка не подписана сертификатом, поэтому SmartScreen при первом запуске может показать
+> «Windows защитила ваш компьютер» — нажмите «Подробнее» → «Выполнить в любом случае».
+
 ## Требования
 
 - Windows 10/11 x64.
 - Ноутбук ASUS с `AsusWinIO64.dll` и драйвером `AsusSAIO` (ASUS System Control Interface v3, служба
   `ASUSSystemAnalysis`). Управление идёт через тест-режим EC: `HealthyTable_SetFanTestMode(1)` +
   `Set_FanPwmDuty(fan, 0..255)`.
-- Python 3.10+ (64-бит) с `tkinter` (входит в установщик с python.org).
+- Для готовой сборки `ASUSFanControl.exe` больше ничего не нужно — Python не требуется.
+- Для запуска из исходников: Python 3.10+ (64-бит) с `tkinter` (входит в установщик с python.org).
 - Рекомендуется: `pip install -r requirements.txt` (`pystray`, `pillow`). Pillow рисует сглаженную
   графику вентиляторов и значок в трее; без него программа показывает упрощённый векторный вентилятор
   и работает без значка в трее.
@@ -143,11 +162,16 @@ asus-fan-control/
 ├── fan_service.py    ASUS Fan Service (SYSTEM): драйвер, кривая, BOOST, защита, телеметрия
 ├── fan_gui.py        окно tkinter: анимированные вентиляторы, редактор кривой, BOOST, hotkey, трей, RU/EN
 ├── fan_art.py        заранее отрисованная сглаженная графика вентиляторов (Pillow)
+├── fan_exe.py        точка входа ASUSFanControl.exe (окно или --service)
 ├── fan_cli.py        консольный клиент
 ├── fan.ico / fan.png иконка приложения (многоразмерная 16–256 px) и PNG
 ├── make_icon.py      генератор fan.ico / fan.png (Pillow)
-├── install.ps1       установка задачи планировщика и ярлыка
-├── uninstall.ps1     остановка сервиса, удаление задачи, ярлыка и данных
+├── install.ps1       установка из исходников: задача (pythonw fan_service.py) и ярлык
+├── uninstall.ps1     удаление (исходники): остановка сервиса, задачи, ярлыка и данных
+├── install_exe.ps1   то же для готовой сборки ASUSFanControl.exe (exe --service от SYSTEM)
+├── uninstall_exe.ps1 удаление для готовой сборки ASUSFanControl.exe
+├── build_exe.ps1     сборка dist\ASUSFanControl.exe через PyInstaller
+├── version_info.txt  версия и описание для .exe
 ├── requirements.txt  рекомендуемые пакеты GUI (pystray, pillow)
 ├── LICENSE           MIT
 └── data/             создаётся при работе: status.json, command.json, config.json, service.log, gui_error.log

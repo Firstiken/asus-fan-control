@@ -1004,6 +1004,11 @@ class FanControlApp:
         self._start_tray()
         self._update_footer()  # tray availability is known only after _start_tray()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Re-apply the window icon after the window is mapped: if the first map is delayed (the fan
+        # artwork pre-computation on a cold start), the Windows 11 taskbar can otherwise keep
+        # Tk's default feather icon instead of fan.ico.
+        self.root.after(120, self._reapply_icon)
+        self.root.after(900, self._reapply_icon)
         self.root.after(150, self.poll)
         self.root.after(16, self._tick)
         self.root.after(60, self._events_loop)
@@ -1933,6 +1938,13 @@ class FanControlApp:
             self._log_error()
         if not self._exiting:
             self.root.after(60, self._events_loop)
+
+    def _reapply_icon(self):
+        try:
+            self.root.iconbitmap(core.ICON_FILE)
+            self.root.iconbitmap(default=core.ICON_FILE)
+        except Exception:
+            pass
 
     def _show_window(self):
         try:
