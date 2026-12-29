@@ -2,6 +2,8 @@
 
 **English version: [README.md](README.md)**
 
+![ASUS Fan Control](docs/screenshot.png)
+
 Лёгкая программа для управления вентиляторами ноутбуков ASUS под Windows 11 через штатный интерфейс
 `AsusWinIO64.dll` / `AsusSAIO.sys` (ASUS System Control Interface). Интерфейс в духе FanControl и
 Armoury Crate: два анимированных вентилятора, температура и обороты, кнопка **BOOST** с глобальной

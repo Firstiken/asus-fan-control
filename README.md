@@ -2,6 +2,8 @@
 
 **Русская версия: [README.ru.md](README.ru.md)**
 
+![ASUS Fan Control](docs/screenshot.png)
+
 A lightweight Windows 11 fan-control app for ASUS laptops with the `AsusWinIO64.dll` / `AsusSAIO.sys`
 interface (ASUS System Control Interface). It gives you a modern FanControl / Armoury Crate–style UI:
 two animated fans, live temperature and RPM, a **BOOST** button with a global hotkey, a drag-and-drop
