@@ -13,8 +13,8 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
 
 ## Features
 
-- **Two animated fans** (CPU and GPU) with smooth 60 fps rotation, progress rings, RPM/PWM readouts
-  and a glowing pulsing **BOOST** state.
+- **Two animated fans** (CPU and GPU) with anti-aliased metallic blades, smooth 60 fps rotation,
+  progress rings, RPM/PWM readouts and a glowing pulsing **BOOST** state.
 - **Three pages: Overview / CPU / GPU** (tabs under the header). Overview shows both fans, both compact
   temperature blocks, BOOST, global mode selector and a summary of both fan profiles. The CPU and GPU
   pages show a large temperature block, an animated fan and its own draggable fan curve.
@@ -50,8 +50,9 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
   `ASUSSystemAnalysis` service). The app works through the EC test mode: `HealthyTable_SetFanTestMode(1)`
   + `Set_FanPwmDuty(fan, 0..255)`.
 - Python 3.10+ (64-bit) with `tkinter` (included in the python.org installer).
-- Optional (for the tray icon): `pip install -r requirements.txt` (`pystray`, `pillow`). Without them the
-  app works without a tray icon.
+- Recommended: `pip install -r requirements.txt` (`pystray`, `pillow`). Pillow renders the anti-aliased
+  fan artwork and the tray icon; without it the app falls back to a simpler vector fan and runs without a
+  tray icon.
 
 ## Install
 
@@ -138,12 +139,13 @@ asus-fan-control/
 ├── fan_core.py       constants, curve/preset helpers, hotkey parsing, atomic JSON
 ├── fan_service.py    ASUS Fan Service (SYSTEM): driver, curve, BOOST, safety, telemetry
 ├── fan_gui.py        tkinter GUI: animated fans, curve editor, BOOST, hotkey, tray, RU/EN
+├── fan_art.py        pre-rendered anti-aliased fan artwork (Pillow)
 ├── fan_cli.py        console client
 ├── fan.ico / fan.png application icon (multi-size 16–256 px) and PNG
 ├── make_icon.py      regenerates fan.ico / fan.png (Pillow)
 ├── install.ps1       installs the scheduled task and desktop shortcut
 ├── uninstall.ps1     stops the service, removes the task, shortcut and data
-├── requirements.txt  optional GUI packages (pystray, pillow)
+├── requirements.txt  recommended GUI packages (pystray, pillow)
 ├── LICENSE           MIT
 └── data/             runtime: status.json, command.json, config.json, service.log, gui_error.log
 ```
@@ -209,4 +211,4 @@ cleaning / new thermal paste — software cannot fix that, but the fans will no 
 
 Ideas and API names were informed by open-source community projects: G-Helper (`AsusACPI.cs`),
 `tuf-fan-control` (SelenStudio), `asus-fan-max` (Adam1290-0), `asus-fan-control-ec` (Keyitdev).
-`pystray` and `Pillow` are used for the optional tray icon and icon generation.
+`pystray` and `Pillow` are used for the tray icon, the anti-aliased fan artwork and icon generation.

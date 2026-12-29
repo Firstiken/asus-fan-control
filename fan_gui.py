@@ -21,6 +21,15 @@ from tkinter import ttk
 
 import fan_core as core
 
+try:
+    from PIL import ImageTk
+    import fan_art
+    _HAS_FAN_ART = True
+except Exception:  # Pillow is optional (tray icon); fall back to vector fan drawing
+    ImageTk = None
+    fan_art = None
+    _HAS_FAN_ART = False
+
 # --------------------------------------------------------------------------
 # Palette / fonts
 # --------------------------------------------------------------------------
@@ -460,7 +469,21 @@ class ToggleSwitch(tk.Canvas):
 # --------------------------------------------------------------------------
 # Animated fan
 # --------------------------------------------------------------------------
+def _prewarm_fan_art():
+    """Build the pre-rendered fan layers in the background while Tk builds the window."""
+    try:
+        if _HAS_FAN_ART:
+            fan_art.FanArt.get(240)
+    except Exception:
+        pass
+
+
 class FanCanvas(tk.Canvas):
+    """Animated fan.
+
+    With Pillow available it shows anti-aliased artwork from fan_art.FanArt (composed frame by
+    frame and pasted into one PhotoImage); otherwise it falls back to the vector Tk drawing.
+    """
     BLADES = 12
     SHAPE = [(24, 0.00), (40, 0.08), (62, 0.30), (84, 0.60), (87, 0.82),
              (70, 0.74), (48, 0.50), (27, 0.20)]
@@ -480,7 +503,32 @@ class FanCanvas(tk.Canvas):
         self.deco_angle = 0.0
         self.phase = 0.0
         self._cache = {}
+        self._art = None
+        self._photo = None
+        self._img_item = None
+        if _HAS_FAN_ART:
+            try:
+                self._art = fan_art.FanArt.get(size)
+                first = self._art.compose(0.0, 0.0, 0.0, 0.0, self.accent, phase=0.0)
+                self._photo = ImageTk.PhotoImage(first)
+                self._img_item = self.create_image(0, 0, anchor="nw", image=self._photo)
+                return
+            except Exception:
+                self._art = None
+                self._photo = None
+                self._img_item = None
+                for item in self.find_all():
+                    self.delete(item)
+                self._cache = {}
         self._build()
+
+    def _render_art(self):
+        art = self._art
+        frame = art.compose(
+            math.degrees(self.angle) % fan_art.ROTOR_FRAMES,
+            math.degrees(self.deco_angle) % fan_art.DECO_PERIOD,
+            self.vis_pct, self.boost_level, self.accent, phase=self.phase)
+        self._photo.paste(frame)
 
     def _build(self):
         c = self.c
@@ -553,6 +601,9 @@ class FanCanvas(tk.Canvas):
         rps = min(0.85, eff_rpm / 6000.0 * 0.85)
         self.angle = (self.angle + rps * 2.0 * math.pi * dt) % (2.0 * math.pi)
         self.deco_angle = (self.deco_angle - (0.22 + 0.55 * self.boost_level) * dt) % (2.0 * math.pi)
+        if self._art is not None:
+            self._render_art()
+            return
         self._apply_rotation()
 
         # Decorative outer arcs (rotate opposite, warm up on BOOST)
@@ -2183,6 +2234,11 @@ def main():
         fn.argtypes = [wintypes.LPCWSTR]
         fn.restype = ctypes.c_long
         fn("AsusFanControl.App")
+    except Exception:
+        pass
+    # Pre-render the fan artwork in the background so the window opens without waiting for it.
+    try:
+        threading.Thread(target=_prewarm_fan_art, daemon=True).start()
     except Exception:
         pass
     # 1 ms timer resolution makes Tk's 16 ms animation timer steady (less judder).
