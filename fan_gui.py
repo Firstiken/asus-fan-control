@@ -2228,14 +2228,9 @@ def main():
         except Exception:
             pass
         return 0
-    # Own taskbar identity so Windows shows our fan icon instead of the generic Python icon.
-    try:
-        fn = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
-        fn.argtypes = [wintypes.LPCWSTR]
-        fn.restype = ctypes.c_long
-        fn("AsusFanControl.App")
-    except Exception:
-        pass
+    # No explicit AppUserModelID here on purpose: with an AUMID but no Start Menu shortcut registered
+    # for it, the Windows 11 taskbar ignores the window icon and shows Tk's default feather instead.
+    # Without it the taskbar button takes the window icon set from fan.ico in _build_window().
     # Pre-render the fan artwork in the background so the window opens without waiting for it.
     try:
         threading.Thread(target=_prewarm_fan_art, daemon=True).start()
