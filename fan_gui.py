@@ -1009,6 +1009,7 @@ class FanControlApp:
         # Tk's default feather icon instead of fan.ico.
         self.root.after(120, self._reapply_icon)
         self.root.after(900, self._reapply_icon)
+        self.root.after(2500, self._reapply_icon)
         self.root.after(150, self.poll)
         self.root.after(16, self._tick)
         self.root.after(60, self._events_loop)
@@ -1951,6 +1952,7 @@ class FanControlApp:
             self.root.deiconify()
             self.root.lift()
             self.root.focus_force()
+            self.root.after(80, self._reapply_icon)
             self._last_tick = time.monotonic()
         except Exception:
             pass
