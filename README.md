@@ -13,6 +13,10 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
 
 - **Two animated fans** (CPU and GPU) with smooth 60 fps rotation, progress rings, RPM/PWM readouts
   and a glowing pulsing **BOOST** state.
+- **CPU + GPU temperatures**: CPU comes from the ASUS EC; GPU is read through NVIDIA NVML (`nvml.dll`,
+  with the ASUS EC GPU sensor functions as fallback). The curve, safety override and fail-safe use the
+  **hottest available sensor** (max of CPU and GPU), and both values are shown in the temperature card
+  and the curve summary.
 - **BOOST**: one click or a global hotkey (default `Ctrl+Alt+B`) forces both fans to 100%. The hotkey is
   reassignable in the app (click the hotkey field, press a combination; single `F1`–`F12` is allowed).
   Works while the window is open or hidden in the tray.
@@ -66,8 +70,8 @@ The service starts in **Curve → Balanced** mode. Open the desktop shortcut to 
 
 - **Center**: CPU and GPU fans. Rotation speed follows real RPM; rings show PWM; BOOST turns them hot
   orange with a pulse.
-- **Left card**: CPU temperature, colour status, bar with the 88 °C safety mark, current state, max RPM
-  seen.
+- **Left card**: CPU temperature (large) and GPU temperature row, colour status, bar with the 88 °C
+  safety mark, current state, max RPM seen.
 - **Right card**: **BOOST** button and hotkey editor.
 - **Tabs**: Curve (profile), Auto (BIOS), Manual, Max 100%.
 - **Curve tab**: pick a preset or drag the 8 points (X: 30–100 °C, Y: 20–100%, neighbors stay ≥ 2 °C
@@ -94,14 +98,15 @@ fan_gui.py (user)                     fan_service.py (SYSTEM, Task Scheduler "As
   settings) flicker back to stale values.
 - The service loads `AsusWinIO64.dll` from `DriverStore\FileRepository\asussci2.inf_amd64_*`, calls
   `InitializeWinIo()` (requires `SYSTEM`), and if that fails tries to start `ASUSSystemAnalysis`.
-- Control loop (about 0.5–1.5 s): read CPU temperature, fan RPM and test-mode state → decide target:
+- Control loop (about 0.5–1.5 s): read CPU temperature (ASUS EC), GPU temperature (NVML, fallback EC),
+  fan RPM and test-mode state → decide target using the hottest available sensor (`max(CPU, GPU)`):
   - `BOOST` → 100% on both fans, overriding any mode;
   - `auto` → test mode off, stock EC curve;
   - `max` → 100%;
-  - `manual` → configured PWM per fan, safety boost at ≥ 88 °C;
+  - `manual` → configured PWM per fan, safety boost at ≥ 88 °C (CPU or GPU);
   - `curve` → PWM from the 8-point curve on a smoothed temperature (EMA 0.5 up / 0.18 down, 1.5 °C
     fan-down hysteresis), safety boost at ≥ 88 °C;
-  - unreadable temperature for 3 cycles → fail-safe 100% until readings recover;
+  - unreadable temperatures (both CPU and GPU) for 3 cycles → fail-safe 100% until readings recover;
   then `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
 - On shutdown / uninstall the service leaves test mode and calls `ShutdownWinIo()`, returning fans to
   BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s.
@@ -160,8 +165,10 @@ Tested on an ASUS laptop with `AsusWinIO64.dll` (API 1.1) from the `asussci2` dr
 - Animation: two fans, 119 consecutive frames — average **16.49 ms** (~60.6 FPS), max **17.71 ms**, no
   frame above 20 ms; blade step 5.1° at 6,000 RPM (max 10.7° even on a late frame), so rotation never
   strobes or jumps.
-- GPU temperature is not exposed by the available DLL functions on the tested machine (returns 0), so
-  the curve/safety logic uses CPU temperature and drives both fans.
+- GPU temperature: NVIDIA NVML (`C:\Windows\System32\nvml.dll`) works without administrator rights and
+  reported real values on the tested laptop (~56–57 °C idle); the ASUS DLL GPU sensor functions returned
+  0 there and are only used as a fallback. Safety/curve logic was verified to trigger from GPU
+  temperature too (e.g. CPU 60 °C + GPU 90 °C → safety 100%).
 
 If the CPU still sits near 90–95 °C under heavy load at 100% fan speed, the cooling system needs
 cleaning / new thermal paste — software cannot fix that, but the fans will no longer stay stuck at 68%.

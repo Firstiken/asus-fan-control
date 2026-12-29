@@ -63,6 +63,8 @@ STRINGS = {
         "temp_normal": "норма",
         "temp_warm": "тепло",
         "temp_hot": "ГОРЯЧО",
+        "gpu_suffix": " · {desc}",
+        "gpu_nodata": " · нет данных",
         "status_caption": "СОСТОЯНИЕ",
         "status_connecting": "Подключение…",
         "status_offline_long": "Сервис не запущен или не отвечает. Перезапустите install.ps1 или проверьте data/service.log.",
@@ -102,6 +104,7 @@ STRINGS = {
         "preset_protect": "Авто-защита",
         "curve_waiting": "ожидание температуры…",
         "curve_summary": "CPU {t}°C → {p}%  ·  ШИМ {p}%",
+        "curve_summary_both": "CPU {c}°C · GPU {g}°C → {p}%  ·  ШИМ {p}%",
         "auto_title": "Авто (BIOS) — программа не вмешивается в работу вентиляторов",
         "auto_body": "Вентиляторы управляются встроенным контроллером (EC) по заводской кривой ASUS.\n"
                      "Режим удобно использовать, когда нужно полностью «выключить» вмешательство.\n"
@@ -139,6 +142,7 @@ STRINGS = {
         "tray_exit": "Выход (сервис продолжит работу)",
         "tray_notify": "Свёрнуто в трей. BOOST работает по горячей клавише.",
         "tray_tip": "CPU {t}°C · {rpm} об/мин",
+        "tray_tip_gpu": "CPU {t}°C · GPU {g}°C · {rpm} об/мин",
     },
     "en": {
         "subtitle": "ASUS fan control · EC / AsusSAIO",
@@ -157,6 +161,8 @@ STRINGS = {
         "temp_normal": "normal",
         "temp_warm": "warm",
         "temp_hot": "HOT",
+        "gpu_suffix": " · {desc}",
+        "gpu_nodata": " · n/a",
         "status_caption": "STATUS",
         "status_connecting": "Connecting…",
         "status_offline_long": "The service is not running or not responding. Re-run install.ps1 or check data/service.log.",
@@ -196,6 +202,7 @@ STRINGS = {
         "preset_protect": "Auto-protect",
         "curve_waiting": "waiting for temperature…",
         "curve_summary": "CPU {t}°C → {p}%  ·  PWM {p}%",
+        "curve_summary_both": "CPU {c}°C · GPU {g}°C → {p}%  ·  PWM {p}%",
         "auto_title": "Auto (BIOS) — the app does not interfere with the fans",
         "auto_body": "The fans are controlled by the embedded controller (EC) using the factory ASUS curve.\n"
                      "Use this mode to disable any interference completely.\n"
@@ -233,6 +240,7 @@ STRINGS = {
         "tray_exit": "Exit (service keeps running)",
         "tray_notify": "Minimized to tray. BOOST still works via the hotkey.",
         "tray_tip": "CPU {t}°C · {rpm} RPM",
+        "tray_tip_gpu": "CPU {t}°C · GPU {g}°C · {rpm} RPM",
     },
 }
 
@@ -864,6 +872,7 @@ class FanControlApp:
         self._exiting = False
         self._last_tick = time.monotonic()
         self.last_temp = None
+        self.last_gpu_temp = None
         self._tray_title_ts = 0.0
 
         self._build_window()
@@ -987,14 +996,14 @@ class FanControlApp:
         hright.pack(side="right", anchor="e")
         self.pill = tk.Label(hright, text=self.t("pill_connecting"), font=px_font(9, "bold"), fg=AMBER, bg=PANEL2,
                              padx=14, pady=6, highlightbackground=BORDER, highlightthickness=1)
-        self.pill.pack(side="right", anchor="e")
+        self.pill.pack(side="right", anchor="e", padx=(12, 0))
         self.lang_buttons = {}
         for code, label_key in (("en", "EN"), ("ru", "RU")):
             b = RoundButton(hright, label_key, command=lambda c=code: self._set_language(c),
                             width=40, height=28, radius=8, bg=BG, fill=PANEL2, hover=PANEL3, outline=BORDER,
                             text_color=MUTED, font=px_font(8, "bold"), selected_fill=ACCENT,
                             selected_text="#141414", selected_outline=ACCENT2)
-            b.pack(side="right", padx=(6, 0), pady=4)
+            b.pack(side="right", padx=(8, 0), pady=4)
             b.set_selected(self.lang == code)
             self.lang_buttons[code] = b
 
@@ -1060,9 +1069,16 @@ class FanControlApp:
         self.temp_value.pack(anchor="w", padx=11, pady=(2, 0))
         self.temp_desc = self._label(card, self.t("temp_waiting"), 9, "bold", MUTED, PANEL)
         self.temp_desc.pack(anchor="w", padx=14, pady=(0, 0))
+        gpu_row = tk.Frame(card, bg=PANEL)
+        gpu_row.pack(fill="x", padx=14, pady=(5, 0))
+        self._label(gpu_row, "GPU", 9, "bold", ACCENT, PANEL).pack(side="left")
+        self.gpu_temp_value = self._label(gpu_row, "—°C", 12, "bold", TEXT, PANEL)
+        self.gpu_temp_value.pack(side="left", padx=(6, 0))
+        self.gpu_temp_desc = self._label(gpu_row, "", 8, "normal", MUTED, PANEL)
+        self.gpu_temp_desc.pack(side="left")
         self.temp_bar = tk.Canvas(card, width=176, height=10, bg=PANEL, highlightthickness=0, bd=0)
-        self.temp_bar.pack(anchor="w", padx=14, pady=(8, 0))
-        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=14, pady=(12, 8))
+        self.temp_bar.pack(anchor="w", padx=14, pady=(7, 0))
+        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=14, pady=(10, 7))
         self._label(card, self.t("status_caption"), 8, "bold", MUTED, PANEL).pack(anchor="w", padx=14)
         self.state_label = self._label(card, self.t("status_connecting"), 10, "bold", AMBER, PANEL, wraplength=176, justify="left")
         self.state_label.pack(anchor="w", padx=14, pady=(2, 0))
@@ -1248,17 +1264,28 @@ class FanControlApp:
         for key, _title, preset_curve in core.CURVE_PRESETS:
             self.preset_buttons[key].set_selected(curve == core.sanitize_curve(preset_curve))
 
+    def _control_temp(self):
+        """Hottest available sensor (matches the service: curve/safety use max(CPU, GPU))."""
+        vals = [t for t in (self.last_temp, self.last_gpu_temp) if isinstance(t, (int, float))]
+        return max(vals) if vals else None
+
     def _update_curve_summary(self):
         if self.settings["mode"] != core.MODE_CURVE:
             self.curve_editor.set_live(None, self.boost_local, self.settings["safety_high"])
             return
-        temp = self.last_temp
+        cpu, gpu = self.last_temp, self.last_gpu_temp
+        temp = self._control_temp()
         if temp is None:
             self.curve_summary.configure(text=self.t("curve_waiting"))
         else:
             pct = int(round(core.curve_eval(self.settings["curve"], temp)))
             pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, pct))
-            self.curve_summary.configure(text=self.t("curve_summary", t=int(temp), p=pct))
+            if isinstance(cpu, (int, float)) and isinstance(gpu, (int, float)):
+                self.curve_summary.configure(text=self.t("curve_summary_both", c=int(cpu), g=int(gpu), p=pct))
+            elif isinstance(cpu, (int, float)):
+                self.curve_summary.configure(text=self.t("curve_summary", t=int(cpu), p=pct))
+            else:
+                self.curve_summary.configure(text=self.t("curve_summary", t=int(gpu), p=pct))
         self.curve_editor.set_live(temp, self.boost_local, self.settings["safety_high"])
 
     def _update_footer(self):
@@ -1371,7 +1398,7 @@ class FanControlApp:
         self.boost_btn.set_text(self.t("boost_text_on") if value else self.t("boost_text_off"))
         self.boost_sub.configure(text=(self.t("boost_sub_on") if value else self.t("boost_sub_off")),
                                  fg=(ACCENT2 if value else MUTED))
-        self.curve_editor.set_live(self.last_temp, value, self.settings["safety_high"])
+        self.curve_editor.set_live(self._control_temp(), value, self.settings["safety_high"])
         if send:
             self._send_state(settings=self.settings, boost=value)
         if self.tray_icon is not None:
@@ -1729,6 +1756,7 @@ class FanControlApp:
                 self.pill.configure(text=self.t("pill_driver_connecting"), fg=AMBER)
 
             temp = st.get("cpu_temp")
+            gpu_temp = st.get("gpu_temp")
             rpm0 = st.get("cpu_rpm")
             rpm1 = st.get("gpu_rpm")
             pct0 = st.get("cpu_pct")
@@ -1736,6 +1764,7 @@ class FanControlApp:
             eff = st.get("effective", "connecting")
             mode = st.get("mode", self.settings["mode"])
             self.last_temp = temp if isinstance(temp, (int, float)) else None
+            self.last_gpu_temp = gpu_temp if isinstance(gpu_temp, (int, float)) else None
 
             # ---- temperature card ----
             if isinstance(temp, (int, float)):
@@ -1752,6 +1781,16 @@ class FanControlApp:
                 self.temp_value.configure(text="—°C", fg=MUTED)
                 self.temp_desc.configure(text=self.t("temp_nodata"), fg=MUTED)
                 self._draw_temp_bar(None, MUTED)
+
+            # ---- GPU temperature row ----
+            if isinstance(gpu_temp, (int, float)):
+                gtcol = GREEN if gpu_temp < 70 else (AMBER if gpu_temp < self.settings["safety_high"] else RED)
+                gdesc_key = "temp_normal" if gpu_temp < 70 else ("temp_warm" if gpu_temp < self.settings["safety_high"] else "temp_hot")
+                self.gpu_temp_value.configure(text=f"{int(gpu_temp)}°C", fg=gtcol)
+                self.gpu_temp_desc.configure(text=self.t("gpu_suffix", desc=self.t(gdesc_key)), fg=gtcol)
+            else:
+                self.gpu_temp_value.configure(text="—°C", fg=MUTED)
+                self.gpu_temp_desc.configure(text=self.t("gpu_nodata"), fg=MUTED)
 
             # ---- fan targets / labels ----
             if isinstance(rpm0, (int, float)):
@@ -1798,8 +1837,12 @@ class FanControlApp:
             if self.tray_icon is not None and time.time() - self._tray_title_ts > 2.0:
                 self._tray_title_ts = time.time()
                 try:
-                    tip = (self.t("tray_tip", t=int(temp), rpm=self.fmt_num(rpm0))
-                           if isinstance(temp, (int, float)) else "ASUS Fan Control")
+                    if isinstance(temp, (int, float)) and isinstance(gpu_temp, (int, float)):
+                        tip = self.t("tray_tip_gpu", t=int(temp), g=int(gpu_temp), rpm=self.fmt_num(rpm0))
+                    elif isinstance(temp, (int, float)):
+                        tip = self.t("tray_tip", t=int(temp), rpm=self.fmt_num(rpm0))
+                    else:
+                        tip = "ASUS Fan Control"
                     if self.boost_local:
                         tip += " · BOOST"
                     self.tray_icon.title = tip
@@ -1809,6 +1852,8 @@ class FanControlApp:
             self.pill.configure(text=self.t("pill_offline"), fg=RED)
             self.temp_value.configure(text="—°C", fg=MUTED)
             self.temp_desc.configure(text=self.t("temp_nodata"), fg=MUTED)
+            self.gpu_temp_value.configure(text="—°C", fg=MUTED)
+            self.gpu_temp_desc.configure(text=self.t("gpu_nodata"), fg=MUTED)
             self._draw_temp_bar(None, MUTED)
             self.cpu_rpm_lbl.configure(text="—", fg=MUTED)
             self.gpu_rpm_lbl.configure(text="—", fg=MUTED)
@@ -1820,6 +1865,7 @@ class FanControlApp:
             if hasattr(self, "auto_info"):
                 self.auto_info.configure(text="")
             self.last_temp = None
+            self.last_gpu_temp = None
             self._update_curve_summary()
 
     def _draw_temp_bar(self, temp, color):

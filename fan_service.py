@@ -70,6 +70,97 @@ def acquire_single_instance():
 
 
 # --------------------------------------------------------------------------
+# NVIDIA GPU temperature via NVML (nvml.dll). Works for normal users and SYSTEM.
+# --------------------------------------------------------------------------
+class NvmlReader:
+    def __init__(self):
+        self.dll = None
+        self.handle = None
+        self.last_try = 0.0
+        self.last_error = ""
+
+    @staticmethod
+    def _candidate_dlls():
+        sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+        paths = [os.path.join(sysroot, "System32", "nvml.dll")]
+        try:
+            paths += glob.glob(os.path.join(sysroot, r"System32\DriverStore\FileRepository\nvami.inf_amd64_*\nvml.dll"))
+        except Exception:
+            pass
+        return paths
+
+    def ensure(self):
+        if self.handle is not None:
+            return True
+        now = time.monotonic()
+        if now - self.last_try < 15.0:
+            return False
+        self.last_try = now
+        for path in self._candidate_dlls():
+            if not os.path.exists(path):
+                continue
+            try:
+                dll = ctypes.WinDLL(path)
+                dll.nvmlInit_v2.restype = ctypes.c_int
+                dll.nvmlDeviceGetCount_v2.argtypes = [ctypes.POINTER(ctypes.c_uint)]
+                dll.nvmlDeviceGetCount_v2.restype = ctypes.c_int
+                dll.nvmlDeviceGetHandleByIndex_v2.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+                dll.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
+                dll.nvmlDeviceGetTemperature.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
+                dll.nvmlDeviceGetTemperature.restype = ctypes.c_int
+                dll.nvmlShutdown.restype = ctypes.c_int
+                if dll.nvmlInit_v2() != 0:
+                    self.last_error = "nvmlInit failed"
+                    continue
+                count = ctypes.c_uint(0)
+                if dll.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value < 1:
+                    self.last_error = "no NVIDIA GPU"
+                    try:
+                        dll.nvmlShutdown()
+                    except Exception:
+                        pass
+                    continue
+                handle = ctypes.c_void_p()
+                if dll.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0 or not handle.value:
+                    self.last_error = "device handle failed"
+                    try:
+                        dll.nvmlShutdown()
+                    except Exception:
+                        pass
+                    continue
+                self.dll = dll
+                self.handle = handle
+                LOG.info("GPU temperature source: NVML (%s)", path)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = str(exc)
+        return False
+
+    def read(self):
+        if self.handle is None and not self.ensure():
+            return None
+        if self.handle is None:
+            return None
+        try:
+            val = ctypes.c_uint(0)
+            rc = self.dll.nvmlDeviceGetTemperature(self.handle, 0, ctypes.byref(val))
+            if rc == 0 and 10 <= int(val.value) <= 115:
+                return int(val.value)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            self.handle = None
+        return None
+
+    def close(self):
+        try:
+            if self.dll is not None and self.handle is not None:
+                self.dll.nvmlShutdown()
+        except Exception:
+            pass
+        self.handle = None
+
+
+# --------------------------------------------------------------------------
 # ASUS fan hardware via AsusWinIO64.dll
 # --------------------------------------------------------------------------
 class FanHardware:
@@ -85,6 +176,7 @@ class FanHardware:
         self._last_connect_try = 0.0
         self._last_service_try = 0.0
         self._sig = {}
+        self.nvml = NvmlReader()
 
     # ---------- discovery / connect ----------
     def _candidate_dlls(self):
@@ -251,6 +343,14 @@ class FanHardware:
         return None
 
     def read_gpu_temp(self):
+        # Preferred: NVIDIA NVML (fast, accurate, works while the GPU is idle).
+        try:
+            v = self.nvml.read()
+        except Exception:
+            v = None
+        if v is not None:
+            return v
+        # Fallback: ASUS EC GPU sensor functions (some models expose values here).
         for fn in getattr(self, "_gpu_temp_fns", []):
             try:
                 v = int(fn())
@@ -323,6 +423,10 @@ class FanHardware:
         except Exception:
             pass
         finally:
+            try:
+                self.nvml.close()
+            except Exception:
+                pass
             self._inited = False
             self.connected = False
             self.test_mode = False
@@ -331,6 +435,15 @@ class FanHardware:
 # --------------------------------------------------------------------------
 # Control logic
 # --------------------------------------------------------------------------
+def temp_desc(cpu_temp, gpu_temp):
+    parts = []
+    if isinstance(cpu_temp, (int, float)):
+        parts.append("CPU %s C" % int(cpu_temp))
+    if isinstance(gpu_temp, (int, float)):
+        parts.append("GPU %s C" % int(gpu_temp))
+    return ", ".join(parts) if parts else "n/a"
+
+
 class ControlLogic:
     def __init__(self):
         self.reset()
@@ -343,14 +456,20 @@ class ControlLogic:
         self.curve_pct = None
         self.curve_smooth = None
 
-    def _update_safety(self, cfg, temp, now, label):
+    @staticmethod
+    def _pick(cpu_temp, gpu_temp):
+        """Controlling temperature: the hottest of the available sensors (CPU / GPU)."""
+        vals = [t for t in (cpu_temp, gpu_temp) if isinstance(t, (int, float))]
+        return max(vals) if vals else None
+
+    def _update_safety(self, cfg, temp, now, label, tdesc):
         if temp is None:
             return
         if not self.safety:
             if temp >= cfg["safety_high"]:
                 self.safety = True
                 self.safety_below_since = None
-                LOG.info("%s safety boost ON (CPU %s C >= %s C)", label, temp, cfg["safety_high"])
+                LOG.info("%s safety boost ON (%s, limit %s C)", label, tdesc, cfg["safety_high"])
         else:
             if temp <= cfg["safety_low"]:
                 if self.safety_below_since is None:
@@ -358,23 +477,29 @@ class ControlLogic:
                 elif now - self.safety_below_since >= 3.0:
                     self.safety = False
                     self.safety_below_since = None
-                    LOG.info("%s safety boost OFF (CPU %s C)", label, temp)
+                    LOG.info("%s safety boost OFF (%s)", label, tdesc)
             else:
                 self.safety_below_since = None
 
-    def update(self, cfg, temp, now, boost=False):
-        """Return (effective, target). target is None for EC auto or (duty_cpu, duty_gpu)."""
+    def update(self, cfg, cpu_temp, gpu_temp, now, boost=False):
+        """Return (effective, target). target is None for EC auto or (duty_cpu, duty_gpu).
+
+        Both CPU and GPU temperatures are considered: the curve, safety override and
+        fail-safe operate on the hottest available sensor.
+        """
         mode = cfg["mode"]
+        temp = self._pick(cpu_temp, gpu_temp)
+        tdesc = temp_desc(cpu_temp, gpu_temp)
         if temp is None:
             self.bad_reads += 1
             if self.bad_reads >= 3 and not self.fail_safe:
                 self.fail_safe = True
-                LOG.error("CPU temperature unreadable -> FAIL-SAFE: fans 100%%")
+                LOG.error("Temperature unreadable (CPU and GPU) -> FAIL-SAFE: fans 100%")
         else:
             self.bad_reads = 0
             if self.fail_safe and temp <= cfg["safety_low"]:
                 self.fail_safe = False
-                LOG.info("FAIL-SAFE released (CPU %s C)", temp)
+                LOG.info("FAIL-SAFE released (%s)", tdesc)
                 self.safety_below_since = None
 
         if self.fail_safe:
@@ -397,13 +522,13 @@ class ControlLogic:
             return "max", (core.MAX_DUTY, core.MAX_DUTY)
 
         if mode == core.MODE_MANUAL:
-            self._update_safety(cfg, temp, now, "Manual mode")
+            self._update_safety(cfg, temp, now, "Manual mode", tdesc)
             if self.safety:
                 return "safety", (core.MAX_DUTY, core.MAX_DUTY)
             return "manual", (core.pct_to_duty(cfg["manual_cpu"]), core.pct_to_duty(cfg["manual_gpu"]))
 
-        # Custom fan curve profile (drives both fans from CPU temperature).
-        self._update_safety(cfg, temp, now, "Curve mode")
+        # Custom fan curve profile (both fans follow the curve; input = max(CPU, GPU)).
+        self._update_safety(cfg, temp, now, "Curve mode", tdesc)
         curve = cfg["curve"]
         if temp is not None:
             if self.curve_smooth is None:
@@ -520,7 +645,7 @@ def watchdog_loop():
     while True:
         time.sleep(5)
         if time.time() - HEARTBEAT[0] > 20.0:
-            LOG.error("Watchdog: control loop stalled > 20s; forcing fans to 100%% and restarting")
+            LOG.error("Watchdog: control loop stalled > 20s; forcing fans to 100% and restarting")
             hw = HW_REF[0]
             try:
                 if hw is not None and hw.connected:
@@ -556,7 +681,7 @@ def run():
     applied = "init"
     last_assert = 0.0
     last_effective = None
-    temp = None
+    cpu_temp = None
     gpu_temp = None
     rpms = [None, None]
     effective = "connecting"
@@ -605,10 +730,11 @@ def run():
             # 3) control step
             try:
                 t_read = time.monotonic()
-                temp = hw.read_cpu_temp()
+                cpu_temp = hw.read_cpu_temp()
+                gpu_temp = hw.read_gpu_temp()
                 t_temp = time.monotonic()
                 mono = time.monotonic()
-                effective, desired = logic.update(cfg, temp, mono, boost)
+                effective, desired = logic.update(cfg, cpu_temp, gpu_temp, mono, boost)
 
                 tm = hw.read_test_mode()
                 if tm is not None:
@@ -638,28 +764,27 @@ def run():
                         if not ok:
                             raise RuntimeError("Set_FanPwmDuty failed")
                         if applied != desired:
-                            LOG.info("Applied target=%s duties=%s (CPU %s C)", effective, desired, temp)
+                            LOG.info("Applied target=%s duties=%s (%s)", effective, desired, temp_desc(cpu_temp, gpu_temp))
                         applied = desired
                         last_assert = mono
 
                 t_apply = time.monotonic()
-                gpu_temp = hw.read_gpu_temp()
                 rpms = hw.read_rpms()
                 t_sensors = time.monotonic()
             except Exception as exc:  # noqa: BLE001
                 hw._fail(exc)
                 applied = "init"
                 effective = "offline"
-                write_status(cfg, effective, temp, None, [None, None], hw, logic, None, started, boost, last_seq)
+                write_status(cfg, effective, cpu_temp, None, [None, None], hw, logic, None, started, boost, last_seq)
                 time.sleep(0.5)
                 continue
 
             if effective != last_effective:
-                LOG.info("State: %s -> %s (CPU %s C, fans %s/%s RPM)",
-                         last_effective, effective, temp, rpms[0], rpms[1])
+                LOG.info("State: %s -> %s (%s, fans %s/%s RPM)",
+                         last_effective, effective, temp_desc(cpu_temp, gpu_temp), rpms[0], rpms[1])
                 last_effective = effective
 
-            write_status(cfg, effective, temp, gpu_temp, rpms, hw, logic, applied, started, boost, last_seq)
+            write_status(cfg, effective, cpu_temp, gpu_temp, rpms, hw, logic, applied, started, boost, last_seq)
             t_status = time.monotonic()
             if t_status - t_loop > 1.3:
                 LOG.info("Slow loop %.2fs (temp %.2f, control %.2f, sensors %.2f, status %.2f)",
