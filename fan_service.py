@@ -453,8 +453,8 @@ class ControlLogic:
         self.safety_below_since = None
         self.fail_safe = False
         self.bad_reads = 0
-        self.curve_pct = None
-        self.curve_smooth = None
+        self.curve_pct = {"cpu": None, "gpu": None}
+        self.curve_smooth = {"cpu": None, "gpu": None}
 
     @staticmethod
     def _pick(cpu_temp, gpu_temp):
@@ -512,8 +512,8 @@ class ControlLogic:
         if mode == core.MODE_AUTO:
             self.safety = False
             self.safety_below_since = None
-            self.curve_pct = None
-            self.curve_smooth = None
+            self.curve_pct = {"cpu": None, "gpu": None}
+            self.curve_smooth = {"cpu": None, "gpu": None}
             return "auto", None
 
         if mode == core.MODE_MAX:
@@ -527,37 +527,51 @@ class ControlLogic:
                 return "safety", (core.MAX_DUTY, core.MAX_DUTY)
             return "manual", (core.pct_to_duty(cfg["manual_cpu"]), core.pct_to_duty(cfg["manual_gpu"]))
 
-        # Custom fan curve profile (both fans follow the curve; input = max(CPU, GPU)).
+        # Custom per-fan curves: CPU fan follows curve_cpu vs CPU temperature, GPU fan follows
+        # curve_gpu vs GPU temperature (falling back to CPU temperature if the GPU sensor is absent).
+        # Safety override still works on max(CPU, GPU) and forces both fans to 100%.
         self._update_safety(cfg, temp, now, "Curve mode", tdesc)
-        curve = cfg["curve"]
-        if temp is not None:
-            if self.curve_smooth is None:
-                self.curve_smooth = float(temp)
-            else:
-                alpha = 0.5 if temp > self.curve_smooth else 0.18
-                self.curve_smooth += alpha * (float(temp) - self.curve_smooth)
-            desired = int(round(core.curve_eval(curve, self.curve_smooth)))
-            if self.curve_pct is None:
-                self.curve_pct = desired
-            elif desired > self.curve_pct:
-                self.curve_pct = desired
-            elif desired < self.curve_pct:
-                # 1.5 C hysteresis on fan-down steps to avoid PWM jitter.
-                down = int(round(core.curve_eval(curve, min(100.0, self.curve_smooth + 1.5))))
-                if down < self.curve_pct:
-                    self.curve_pct = max(down, desired)
-            self.curve_pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, self.curve_pct))
-        pct = self.curve_pct if self.curve_pct is not None else int(curve[0][1])
-        duty = core.pct_to_duty(pct)
+        cpu_src = cpu_temp if isinstance(cpu_temp, (int, float)) else gpu_temp
+        gpu_src = gpu_temp if isinstance(gpu_temp, (int, float)) else cpu_temp
+        duties = []
+        for key, src, curve in (("cpu", cpu_src, cfg["curve_cpu"]), ("gpu", gpu_src, cfg["curve_gpu"])):
+            pct = self.curve_pct.get(key)
+            if isinstance(src, (int, float)):
+                smooth = self.curve_smooth.get(key)
+                if smooth is None:
+                    smooth = float(src)
+                else:
+                    alpha = 0.5 if src > smooth else 0.18
+                    smooth += alpha * (float(src) - smooth)
+                self.curve_smooth[key] = smooth
+                desired = int(round(core.curve_eval(curve, smooth)))
+                if pct is None:
+                    pct = desired
+                elif desired > pct:
+                    pct = desired
+                elif desired < pct:
+                    # 1.5 C hysteresis on fan-down steps to avoid PWM jitter.
+                    down = int(round(core.curve_eval(curve, min(100.0, smooth + 1.5))))
+                    if down < pct:
+                        pct = max(down, desired)
+                pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, pct))
+                self.curve_pct[key] = pct
+            if pct is None:
+                pct = int(curve[0][1])
+            duties.append(core.pct_to_duty(pct))
         if self.safety:
             return "safety", (core.MAX_DUTY, core.MAX_DUTY)
-        return "curve", (duty, duty)
+        return "curve", (duties[0], duties[1])
 
 
 # --------------------------------------------------------------------------
 # Status / command helpers
 # --------------------------------------------------------------------------
 def write_status(cfg, effective, temp, gpu_temp, rpms, hw, logic, applied, started, boost=False, cmd_seq=0, extra=None):
+    cp = logic.curve_pct if (logic is not None and isinstance(logic.curve_pct, dict)) else {}
+    curve_cpu_pct = cp.get("cpu")
+    curve_gpu_pct = cp.get("gpu")
+    valid_cp = [v for v in (curve_cpu_pct, curve_gpu_pct) if v is not None]
     status = {
         "ts": time.time(),
         "pid": os.getpid(),
@@ -572,7 +586,9 @@ def write_status(cfg, effective, temp, gpu_temp, rpms, hw, logic, applied, start
         "gpu_rpm": rpms[1] if (rpms and len(rpms) > 1) else None,
         "cpu_pct": core.duty_to_pct(applied[0]) if (isinstance(applied, tuple) and hw.connected) else None,
         "gpu_pct": core.duty_to_pct(applied[1]) if (isinstance(applied, tuple) and len(applied) > 1 and hw.connected) else None,
-        "curve_pct": int(round(logic.curve_pct)) if (logic is not None and logic.curve_pct is not None) else None,
+        "curve_pct": int(round(max(valid_cp))) if valid_cp else None,
+        "curve_pct_cpu": int(round(curve_cpu_pct)) if curve_cpu_pct is not None else None,
+        "curve_pct_gpu": int(round(curve_gpu_pct)) if curve_gpu_pct is not None else None,
         "test_mode": bool(hw.test_mode),
         "fail_safe": bool(logic.fail_safe) if logic else False,
         "fan_count": hw.fan_count,
@@ -607,10 +623,11 @@ def apply_command(cmd, cfg, boost, logic, last_seq):
     raw = cmd.get("settings") if isinstance(cmd.get("settings"), dict) else cmd
     new_cfg = core.sanitize_settings(raw, cfg)
     if new_cfg != cfg:
-        LOG.info("Settings updated: mode=%s manual=%s/%s hotkey=%s lang=%s curve=%s",
+        LOG.info("Settings updated: mode=%s manual=%s/%s hotkey=%s lang=%s curve_cpu=[%s] curve_gpu=[%s]",
                  new_cfg["mode"], new_cfg["manual_cpu"], new_cfg["manual_gpu"], new_cfg["hotkey"],
                  new_cfg.get("language", "auto"),
-                 " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve"]))
+                 " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve_cpu"]),
+                 " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve_gpu"]))
         logic.reset()
         cfg = new_cfg
         core.atomic_write_json(core.CONFIG_FILE, cfg)

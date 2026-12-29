@@ -69,15 +69,16 @@ def cmd_status():
         print("WARNING: status is stale (service not running?)")
     eff = st.get("effective", "?")
     print("mode=%s effective=%s (%s) boost=%s" % (st.get("mode"), eff, EFFECTIVE_RU.get(eff, eff), st.get("boost")))
-    print("cpu_temp=%s C  gpu_temp=%s C  curve_pct=%s%%" % (st.get("cpu_temp"), st.get("gpu_temp"), st.get("curve_pct")))
+    print("cpu_temp=%s C  gpu_temp=%s C  curve_pct_cpu=%s%%  curve_pct_gpu=%s%%" % (
+        st.get("cpu_temp"), st.get("gpu_temp"), st.get("curve_pct_cpu"), st.get("curve_pct_gpu")))
     print("cpu_fan=%s RPM  gpu_fan=%s RPM  (applied %s%% / %s%%)" % (
         st.get("cpu_rpm"), st.get("gpu_rpm"), st.get("cpu_pct"), st.get("gpu_pct")))
     s = st.get("settings", {})
     print("settings: manual_cpu=%s manual_gpu=%s safety=%s/%s hotkey=%s language=%s" % (
         s.get("manual_cpu"), s.get("manual_gpu"), s.get("safety_high"), s.get("safety_low"),
         s.get("hotkey"), s.get("language")))
-    curve = s.get("curve", [])
-    print("curve: " + " ".join("%s:%s" % (p[0], p[1]) for p in curve))
+    print("curve_cpu: " + " ".join("%s:%s" % (p[0], p[1]) for p in s.get("curve_cpu", [])))
+    print("curve_gpu: " + " ".join("%s:%s" % (p[0], p[1]) for p in s.get("curve_gpu", [])))
     if st.get("last_error"):
         print("last_error:", st.get("last_error"))
     return 0
@@ -157,7 +158,8 @@ def main(argv):
             return 2
         cfg = current_settings()
         cfg["mode"] = core.MODE_CURVE
-        cfg["curve"] = [row[:] for row in preset[2]]
+        cfg["curve_cpu"] = [row[:] for row in preset[2]]
+        cfg["curve_gpu"] = [row[:] for row in preset[2]]
         cfg = core.sanitize_settings(cfg)
         send({"settings": cfg})
         return wait_ack(mode=core.MODE_CURVE, settings=cfg)
@@ -173,7 +175,8 @@ def main(argv):
             return 2
         cfg = current_settings()
         cfg["mode"] = core.MODE_CURVE
-        cfg["curve"] = curve
+        cfg["curve_cpu"] = curve
+        cfg["curve_gpu"] = [row[:] for row in curve]
         cfg = core.sanitize_settings(cfg)
         send({"settings": cfg})
         return wait_ack(mode=core.MODE_CURVE, settings=cfg)
@@ -197,12 +200,17 @@ def main(argv):
                 cfg["hotkey"] = v
             elif k == "language":
                 cfg["language"] = v.lower()
-            elif k == "curve":
+            elif k in ("curve", "curve_cpu", "curve_gpu"):
                 try:
-                    cfg["curve"] = parse_curve(v)
+                    curve = parse_curve(v)
                 except ValueError:
                     print("Could not parse curve")
                     return 2
+                if k == "curve":
+                    cfg["curve_cpu"] = curve
+                    cfg["curve_gpu"] = [row[:] for row in curve]
+                else:
+                    cfg[k] = curve
             else:
                 print("Unknown key:", k)
                 return 2

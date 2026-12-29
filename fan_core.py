@@ -51,7 +51,8 @@ DEFAULT_LANGUAGE = "auto"
 
 DEFAULT_CONFIG = {
     "mode": MODE_CURVE,
-    "curve": DEFAULT_CURVE,
+    "curve_cpu": DEFAULT_CURVE,
+    "curve_gpu": DEFAULT_CURVE,
     "manual_cpu": 60,
     "manual_gpu": 60,
     "safety_high": 88,
@@ -237,8 +238,14 @@ def curve_eval(curve, temp):
 # Settings
 # --------------------------------------------------------------------------
 def copy_settings(cfg):
+    """Deep-ish copy of settings (both curves are copied as new lists)."""
     out = dict(cfg)
-    out["curve"] = [list(p) for p in cfg.get("curve", DEFAULT_CURVE)]
+    legacy = cfg.get("curve")
+    for key in ("curve_cpu", "curve_gpu"):
+        src = cfg.get(key)
+        if src is None:
+            src = legacy if legacy is not None else DEFAULT_CURVE
+        out[key] = [list(p) for p in src]
     return out
 
 
@@ -254,8 +261,17 @@ def sanitize_settings(raw, base=None):
     elif isinstance(mode, str) and mode.lower() in MODE_ALIASES:
         cfg["mode"] = MODE_ALIASES[mode.lower()]
 
+    if "curve_cpu" in raw:
+        cfg["curve_cpu"] = sanitize_curve(raw["curve_cpu"])
+    if "curve_gpu" in raw:
+        cfg["curve_gpu"] = sanitize_curve(raw["curve_gpu"])
+    # Backward compatibility: older configs/commands had a single shared "curve".
     if "curve" in raw:
-        cfg["curve"] = sanitize_curve(raw["curve"])
+        legacy = sanitize_curve(raw["curve"])
+        if "curve_cpu" not in raw:
+            cfg["curve_cpu"] = [row[:] for row in legacy]
+        if "curve_gpu" not in raw:
+            cfg["curve_gpu"] = [row[:] for row in legacy]
 
     for key, (lo, hi) in LIMITS.items():
         if key not in raw:

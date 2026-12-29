@@ -48,6 +48,9 @@ FONT = "Segoe UI"
 STRINGS = {
     "ru": {
         "subtitle": "Управление вентиляторами ASUS · EC / AsusSAIO",
+        "page_general": "Общее",
+        "page_cpu": "CPU",
+        "page_gpu": "GPU",
         "pill_connecting": "●  Подключение…",
         "pill_active": "●  Сервис активен",
         "pill_driver_connecting": "●  Подключение к драйверу…",
@@ -105,7 +108,12 @@ STRINGS = {
         "preset_protect": "Авто-защита",
         "curve_waiting": "ожидание температуры…",
         "curve_summary": "CPU {t}° → {p}%",
-        "curve_summary_both": "CPU {c}° · GPU {g}° → {p}%",
+        "curve_summary_gpu": "GPU {t}° → {p}%",
+        "overview_value": "{t}° → {p}%",
+        "overview_no_temp": "—",
+        "overview_profile": "профиль: {name}",
+        "profile_custom": "Пользовательская",
+        "curve_hint_general": "Кривые CPU и GPU настраиваются отдельно на вкладках CPU и GPU.\nПресет применяется к обоим вентиляторам.",
         "auto_title": "Авто (BIOS) — программа не вмешивается в работу вентиляторов",
         "auto_body": "Вентиляторы управляются встроенным контроллером (EC) по заводской кривой ASUS.\n"
                      "Режим удобно использовать, когда нужно полностью «выключить» вмешательство.\n"
@@ -129,7 +137,7 @@ STRINGS = {
         "graph_now": "сейчас",
         "graph_waiting": "ожидание данных от сервиса…",
         "eff_boost": "BOOST: 100%{rpm}",
-        "eff_curve": "Кривая: {pct}%{rpm}",
+        "eff_curve": "Кривая: CPU {c}% · GPU {g}%{rpm}",
         "eff_auto": "BIOS Авто{rpm}",
         "eff_manual": "Ручной: CPU {c}% · GPU {g}%{rpm}",
         "eff_max": "Максимум 100%{rpm}",
@@ -147,6 +155,9 @@ STRINGS = {
     },
     "en": {
         "subtitle": "ASUS fan control · EC / AsusSAIO",
+        "page_general": "Overview",
+        "page_cpu": "CPU",
+        "page_gpu": "GPU",
         "pill_connecting": "●  Connecting…",
         "pill_active": "●  Service running",
         "pill_driver_connecting": "●  Connecting to driver…",
@@ -204,7 +215,12 @@ STRINGS = {
         "preset_protect": "Auto-protect",
         "curve_waiting": "waiting for temperature…",
         "curve_summary": "CPU {t}° → {p}%",
-        "curve_summary_both": "CPU {c}° · GPU {g}° → {p}%",
+        "curve_summary_gpu": "GPU {t}° → {p}%",
+        "overview_value": "{t}° → {p}%",
+        "overview_no_temp": "—",
+        "overview_profile": "profile: {name}",
+        "profile_custom": "Custom",
+        "curve_hint_general": "CPU and GPU curves are tuned separately on the CPU and GPU tabs.\nA preset applies to both fans.",
         "auto_title": "Auto (BIOS) — the app does not interfere with the fans",
         "auto_body": "The fans are controlled by the embedded controller (EC) using the factory ASUS curve.\n"
                      "Use this mode to disable any interference completely.\n"
@@ -228,7 +244,7 @@ STRINGS = {
         "graph_now": "now",
         "graph_waiting": "waiting for service data…",
         "eff_boost": "BOOST: 100%{rpm}",
-        "eff_curve": "Curve: {pct}%{rpm}",
+        "eff_curve": "Curve: CPU {c}% · GPU {g}%{rpm}",
         "eff_auto": "BIOS Auto{rpm}",
         "eff_manual": "Manual: CPU {c}% · GPU {g}%{rpm}",
         "eff_max": "Max 100%{rpm}",
@@ -876,6 +892,14 @@ class FanControlApp:
         self.last_temp = None
         self.last_gpu_temp = None
         self._tray_title_ts = 0.0
+        self.page = "general"  # general | cpu | gpu
+        self.fans = []
+        self.curve_editor = None
+        self.manual_cpu_var = tk.IntVar(value=self.settings["manual_cpu"])
+        self.manual_gpu_var = tk.IntVar(value=self.settings["manual_gpu"])
+        self.sync_var = tk.BooleanVar(value=True)
+        self._footer_state_text = self.t("eff_connecting")
+        self._footer_state_color = AMBER
 
         self._build_window()
         self._build_ui()
@@ -924,8 +948,26 @@ class FanControlApp:
         except Exception:
             self._log_error()
 
+    def _set_page(self, page):
+        if page not in ("general", "cpu", "gpu") or page == self.page:
+            return
+        if self.capture_mode:
+            self._cancel_hotkey_capture()
+        self.page = page
+        self._rebuild_ui()
+        try:
+            self._poll_once()
+        except Exception:
+            self._log_error()
+
+    def _set_state_footer(self, text, color):
+        self._footer_state_text = text
+        self._footer_state_color = color
+        if hasattr(self, "footer_left"):
+            self.footer_left.configure(text=text, fg=color)
+
     def _rebuild_ui(self):
-        """Recreate widgets (used on language change so every label updates in place)."""
+        """Recreate widgets (used on language or page change so every label updates in place)."""
         if self.apply_job is not None:
             try:
                 self.root.after_cancel(self.apply_job)
@@ -948,7 +990,7 @@ class FanControlApp:
     def _build_window(self):
         r = self.root
         r.title("ASUS Fan Control")
-        w, h = 1040, 776
+        w, h = 1040, 780
         try:
             sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
             x = max(0, (sw - w) // 2)
@@ -1009,29 +1051,71 @@ class FanControlApp:
             b.set_selected(self.lang == code)
             self.lang_buttons[code] = b
 
-        # ---------------- hero: temp | two fans | boost ----------------
-        hero = tk.Frame(main, bg=BG, height=310)
-        hero.pack(fill="x", pady=(10, 0))
+        # ---------------- top-level page tabs: Overview | CPU | GPU ----------------
+        ptabs = tk.Frame(main, bg=BG)
+        ptabs.pack(fill="x", pady=(8, 0))
+        page_defs = [("general", self.t("page_general")), ("cpu", self.t("page_cpu")), ("gpu", self.t("page_gpu"))]
+        self.page_buttons = {}
+        for i, (page, title) in enumerate(page_defs):
+            ptabs.grid_columnconfigure(i, weight=1, uniform="ptabs")
+            btn = RoundButton(ptabs, title, command=lambda p=page: self._set_page(p),
+                              width=329, height=36, radius=10, bg=BG, fill=PANEL2, hover=PANEL3,
+                              outline=BORDER, text_color=MUTED, font=px_font(10, "bold"),
+                              selected_fill=ACCENT, selected_text="#141414", selected_outline=ACCENT2)
+            btn.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            btn.set_selected(self.page == page)
+            self.page_buttons[page] = btn
+
+        # reset per-page widget references (old page widgets were destroyed in _rebuild_ui)
+        self.fans = []
+        self.fan_cpu = None
+        self.fan_gpu = None
+        self.curve_editor = None
+        self.tab_buttons = {}
+        self.frames = {}
+        self.preset_buttons = {}
+        self.curve_summary = None
+        self.overview_cpu_lbl = self.overview_gpu_lbl = None
+        self.overview_cpu_prof = self.overview_gpu_prof = None
+        self.temp_value = self.temp_bar = None
+        self.gpu_temp_value = self.gpu_temp_bar = None
+        self.auto_info = None
+        self.max_rpm_max = None
+        self.manual_cpu_lbl = self.manual_gpu_lbl = self.manual_note = None
+        self.fan_main = None
+        self.main_rpm_lbl = self.main_sub_lbl = None
+
+        content = tk.Frame(main, bg=BG)
+        content.pack(fill="x", pady=(10, 0))
+        if self.page == "general":
+            self._build_general_page(content)
+        else:
+            self._build_fan_page(content, self.page)
+
+        # ---------------- footer: effective state (left) + tray hint (right) ----------------
+        footer = tk.Frame(main, bg=BG)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        self.footer_left = self._label(footer, self._footer_state_text, 8, "bold", self._footer_state_color, BG)
+        self.footer_left.pack(side="left")
+        self.footer_right = self._label(footer, "", 8, "normal", DIM, BG)
+        self.footer_right.pack(side="right")
+        self._suppress = False
+        self._update_footer()
+
+    def _build_general_page(self, parent):
+        # ---------------- hero: temp blocks | two fans | boost ----------------
+        hero = tk.Frame(parent, bg=BG, height=310)
+        hero.pack(fill="x")
         hero.grid_propagate(False)
         hero.grid_rowconfigure(0, weight=1)
         hero.grid_columnconfigure(1, weight=1)
-
         self._build_temp_card(hero)
         self._build_fans(hero)
         self._build_boost_card(hero)
 
-        # ---------------- slim status strip: state + max RPM ----------------
-        status_bar = self._card(main, height=32)
-        status_bar.pack(fill="x", pady=(8, 0))
-        status_bar.pack_propagate(False)
-        self.state_label = self._label(status_bar, self.t("status_connecting"), 9, "bold", AMBER, PANEL)
-        self.state_label.pack(side="left", padx=14, pady=6)
-        self.max_rpm_label = self._label(status_bar, "", 8, "normal", DIM, PANEL)
-        self.max_rpm_label.pack(side="right", padx=14, pady=6)
-
         # ---------------- mode tabs ----------------
-        tabs = tk.Frame(main, bg=BG)
-        tabs.pack(fill="x", pady=(10, 0))
+        tabs = tk.Frame(parent, bg=BG)
+        tabs.pack(fill="x", pady=(12, 0))
         tab_defs = [
             (core.MODE_CURVE, self.t("tab_curve")),
             (core.MODE_AUTO, self.t("tab_auto")),
@@ -1049,11 +1133,11 @@ class FanControlApp:
             self.tab_buttons[mode] = btn
 
         # ---------------- settings panel ----------------
-        self.settings_wrap = self._card(main, height=250)
+        self.settings_wrap = self._card(parent, height=250)
         self.settings_wrap.pack(fill="x", pady=(8, 0))
         self.settings_wrap.pack_propagate(False)
         self.frames = {
-            core.MODE_CURVE: self._build_curve_frame(),
+            core.MODE_CURVE: self._build_general_curve_frame(),
             core.MODE_AUTO: self._build_auto_frame(),
             core.MODE_MANUAL: self._build_manual_frame(),
             core.MODE_MAX: self._build_max_frame(),
@@ -1061,15 +1145,100 @@ class FanControlApp:
         for frame in self.frames.values():
             frame.place(relx=0, rely=0, relwidth=1, relheight=1)
 
-        # ---------------- footer ----------------
-        footer = tk.Frame(main, bg=BG)
-        footer.pack(fill="x", pady=(8, 0))
-        self.footer_left = self._label(footer, "", 8, "normal", MUTED, BG)
-        self.footer_left.pack(side="left")
-        self.footer_right = self._label(footer, "", 8, "normal", DIM, BG)
-        self.footer_right.pack(side="right")
-        self._suppress = False
-        self._update_footer()
+    def _build_fan_page(self, parent, component):
+        """CPU or GPU page: big temperature block, single animated fan, BOOST card and its curve editor."""
+        is_cpu = component == "cpu"
+        accent = CYAN if is_cpu else ACCENT
+        hero = tk.Frame(parent, bg=BG, height=310)
+        hero.pack(fill="x")
+        hero.grid_propagate(False)
+        hero.grid_rowconfigure(0, weight=1)
+        hero.grid_columnconfigure(1, weight=1)
+
+        # big temperature block (caption + value + bar only)
+        card = self._card(hero, width=206)
+        card.grid(row=0, column=0, sticky="nsew")
+        card.grid_propagate(False)
+        cap_key = "temp_caption" if is_cpu else "temp_gpu_caption"
+        self._label(card, self.t(cap_key), 9, "bold", accent, PANEL).pack(anchor="w", padx=14, pady=(14, 0))
+        self.temp_value = self._label(card, "—°C", 52, "bold", TEXT, PANEL)
+        self.temp_value.pack(anchor="w", padx=12, pady=(16, 0))
+        self.temp_bar = tk.Canvas(card, width=176, height=10, bg=PANEL, highlightthickness=0, bd=0)
+        self.temp_bar.pack(side="bottom", anchor="w", padx=14, pady=(0, 18))
+
+        # single animated fan, centered
+        center = tk.Frame(hero, bg=BG)
+        center.grid(row=0, column=1, sticky="nsew", padx=12)
+        center.grid_columnconfigure(0, weight=1)
+        self.fan_cpu, self.main_rpm_lbl, self.main_sub_lbl, _name_lbl = self._fan_unit(center, 0, "CPU" if is_cpu else "GPU", accent)
+        self.fan_gpu = None
+        self.fan_main = self.fan_cpu
+        self.main_component = component
+        self.fans = [self.fan_cpu]
+
+        # BOOST card
+        self._build_boost_card(hero)
+
+        # profile editor panel
+        self.settings_wrap = self._card(parent, height=250)
+        self.settings_wrap.pack(fill="x", pady=(8, 0))
+        self.settings_wrap.pack_propagate(False)
+        frame = self._build_fan_profile_frame(component)
+        frame.place(relx=0, rely=0, relwidth=1, relheight=1)
+
+    def _make_preset_buttons(self, parent, command):
+        self.preset_buttons = {}
+        widths = {"quiet": 74, "balanced": 88, "turbo": 74, "protect": 118}
+        for key, _title, _curve in core.CURVE_PRESETS:
+            btn = RoundButton(parent, self.t("preset_" + key), command=lambda k=key: command(k),
+                              width=widths.get(key, 86), height=27, radius=8, bg=PANEL, fill=PANEL2, hover=PANEL3,
+                              outline=BORDER, text_color=MUTED, font=px_font(9, "bold"), selected_fill="#2c1d11",
+                              selected_text=ACCENT2, selected_outline=ACCENT)
+            btn.pack(side="left", padx=(0, 6))
+            self.preset_buttons[key] = btn
+
+    def _build_general_curve_frame(self):
+        f = tk.Frame(self.settings_wrap, bg=PANEL)
+        top = tk.Frame(f, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(10, 2))
+        self._label(top, self.t("profile_label"), 8, "bold", MUTED, PANEL).pack(side="left", padx=(0, 8))
+        self._make_preset_buttons(top, self._apply_preset)
+
+        body = tk.Frame(f, bg=PANEL)
+        body.pack(fill="x", padx=14, pady=(10, 0))
+        body.grid_columnconfigure(0, weight=1, uniform="ov")
+        body.grid_columnconfigure(1, weight=1, uniform="ov")
+        for col, comp, color in ((0, "cpu", CYAN), (1, "gpu", ACCENT)):
+            card = tk.Frame(body, bg=PANEL2, highlightbackground=BORDER, highlightthickness=1)
+            card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 10, 0))
+            inner = tk.Frame(card, bg=PANEL2)
+            inner.pack(fill="x", padx=14, pady=11)
+            self._label(inner, comp.upper(), 10, "bold", color, PANEL2).pack(anchor="w")
+            val = self._label(inner, "—", 17, "bold", TEXT, PANEL2)
+            val.pack(anchor="w", pady=(2, 0))
+            prof = self._label(inner, "", 8, "normal", MUTED, PANEL2)
+            prof.pack(anchor="w", pady=(2, 0))
+            if comp == "cpu":
+                self.overview_cpu_lbl, self.overview_cpu_prof = val, prof
+            else:
+                self.overview_gpu_lbl, self.overview_gpu_prof = val, prof
+
+        self._label(f, self.t("curve_hint_general"), 8, "normal", DIM, PANEL, justify="left").pack(anchor="w", padx=14, pady=(12, 0))
+        return f
+
+    def _build_fan_profile_frame(self, component):
+        f = tk.Frame(self.settings_wrap, bg=PANEL)
+        top = tk.Frame(f, bg=PANEL)
+        top.pack(fill="x", padx=14, pady=(10, 2))
+        accent = CYAN if component == "cpu" else ACCENT
+        self._label(top, self.t("profile_label") + " " + component.upper(), 8, "bold", accent, PANEL).pack(side="left", padx=(0, 8))
+        self._make_preset_buttons(top, self._apply_preset)
+        self.curve_summary = self._label(top, "", 9, "bold", accent, PANEL)
+        self.curve_summary.pack(side="right")
+        self.curve_editor = CurveEditor(f, width=974, height=190, on_change=self._on_curve_drag,
+                                        on_release=self._on_curve_release, lang=self.lang)
+        self.curve_editor.pack(padx=14, pady=(2, 8))
+        return f
 
     def _temp_block(self, parent, caption_key, caption_color, pady=(0, 0)):
         """Compact temperature block: caption + big value + severity bar (no extra text)."""
@@ -1098,6 +1267,7 @@ class FanControlApp:
             fans.grid_columnconfigure(col, weight=1, uniform="fans")
         self.fan_cpu, self.cpu_rpm_lbl, self.cpu_sub_lbl, self.cpu_name_lbl = self._fan_unit(fans, 0, "CPU", CYAN)
         self.fan_gpu, self.gpu_rpm_lbl, self.gpu_sub_lbl, self.gpu_name_lbl = self._fan_unit(fans, 1, "GPU", ACCENT)
+        self.fans = [self.fan_cpu, self.fan_gpu]
 
     def _fan_unit(self, parent, col, name, accent):
         unit = tk.Frame(parent, bg=BG)
@@ -1137,28 +1307,7 @@ class FanControlApp:
                                        wraplength=178, justify="left")
         self.hotkey_hint.pack(side="bottom", anchor="w", padx=15, pady=10)
 
-    # ---------------- settings frames ----------------
-    def _build_curve_frame(self):
-        f = tk.Frame(self.settings_wrap, bg=PANEL)
-        top = tk.Frame(f, bg=PANEL)
-        top.pack(fill="x", padx=14, pady=(10, 2))
-        self._label(top, self.t("profile_label"), 8, "bold", MUTED, PANEL).pack(side="left", padx=(0, 8))
-        self.preset_buttons = {}
-        widths = {"quiet": 74, "balanced": 88, "turbo": 74, "protect": 118}
-        for key, _title, _curve in core.CURVE_PRESETS:
-            btn = RoundButton(top, self.t("preset_" + key), command=lambda k=key: self._apply_preset(k),
-                              width=widths.get(key, 86), height=27, radius=8, bg=PANEL, fill=PANEL2, hover=PANEL3,
-                              outline=BORDER, text_color=MUTED, font=px_font(9, "bold"), selected_fill="#2c1d11",
-                              selected_text=ACCENT2, selected_outline=ACCENT)
-            btn.pack(side="left", padx=(0, 6))
-            self.preset_buttons[key] = btn
-        self.curve_summary = self._label(top, "", 9, "bold", CYAN, PANEL)
-        self.curve_summary.pack(side="right")
-        self.curve_editor = CurveEditor(f, width=974, height=190, on_change=self._on_curve_drag,
-                                        on_release=self._on_curve_release, lang=self.lang)
-        self.curve_editor.pack(padx=14, pady=(2, 8))
-        return f
-
+    # ---------------- settings frames (general page) ----------------
     def _build_auto_frame(self):
         f = tk.Frame(self.settings_wrap, bg=PANEL)
         self._label(f, self.t("auto_title"), 11, "bold", TEXT, PANEL).pack(anchor="w", padx=16, pady=(18, 6))
@@ -1178,9 +1327,6 @@ class FanControlApp:
     def _build_manual_frame(self):
         f = tk.Frame(self.settings_wrap, bg=PANEL)
         self._label(f, self.t("manual_title"), 11, "bold", TEXT, PANEL).pack(anchor="w", padx=16, pady=(14, 2))
-        self.manual_cpu_var = tk.IntVar(value=self.settings["manual_cpu"])
-        self.manual_gpu_var = tk.IntVar(value=self.settings["manual_gpu"])
-        self.sync_var = tk.BooleanVar(value=True)
 
         row_cpu = tk.Frame(f, bg=PANEL)
         row_cpu.pack(fill="x", padx=16, pady=(4, 0))
@@ -1238,71 +1384,94 @@ class FanControlApp:
         try:
             self.manual_cpu_var.set(int(s["manual_cpu"]))
             self.manual_gpu_var.set(int(s["manual_gpu"]))
-            self.manual_cpu_lbl.configure(text=f"{s['manual_cpu']}%")
-            self.manual_gpu_lbl.configure(text=f"{s['manual_gpu']}%")
-            self.manual_note.configure(text=self.t("manual_note", hi=s["safety_high"], lo=s["safety_low"]))
-            self.curve_editor.set_curve(s["curve"])
-            self.curve_editor.safety_high = s["safety_high"]
+            if getattr(self, "manual_cpu_lbl", None) is not None:
+                self.manual_cpu_lbl.configure(text=f"{s['manual_cpu']}%")
+                self.manual_gpu_lbl.configure(text=f"{s['manual_gpu']}%")
+                self.manual_note.configure(text=self.t("manual_note", hi=s["safety_high"], lo=s["safety_low"]))
+            if self.page in ("cpu", "gpu") and self.curve_editor is not None:
+                self.curve_editor.set_curve(s["curve_" + self.page])
+                self.curve_editor.safety_high = s["safety_high"]
             self._update_preset_selection()
             self._update_curve_summary()
         finally:
             self._suppress = False
-        self._update_tab_buttons(s["mode"])
-        if show_frame:
-            self._show_mode_frame(s["mode"])
+        if self.page == "general" and getattr(self, "tab_buttons", None):
+            self._update_tab_buttons(s["mode"])
+            if show_frame:
+                self._show_mode_frame(s["mode"])
         if s.get("hotkey") and s["hotkey"] != self.hotkey_combo and not self.capture_mode:
             self._start_hotkey(s["hotkey"])
         self._update_footer()
         self._update_hotkey_views()
 
     def _update_tab_buttons(self, mode):
-        for m, btn in self.tab_buttons.items():
+        for m, btn in getattr(self, "tab_buttons", {}).items():
             btn.set_selected(m == mode)
 
     def _show_mode_frame(self, mode):
         for m, frame in self.frames.items():
             if m == mode:
                 frame.tkraise()
-        self.curve_editor.set_visible(mode == core.MODE_CURVE)
+
+    def _profile_name(self, curve):
+        c = core.sanitize_curve(curve)
+        for key, _title, preset_curve in core.CURVE_PRESETS:
+            if c == core.sanitize_curve(preset_curve):
+                return self.t("preset_" + key)
+        return self.t("profile_custom")
 
     def _update_preset_selection(self):
-        curve = core.sanitize_curve(self.settings["curve"])
-        for key, _title, preset_curve in core.CURVE_PRESETS:
-            self.preset_buttons[key].set_selected(curve == core.sanitize_curve(preset_curve))
+        if not getattr(self, "preset_buttons", None):
+            return
+        if self.page == "general":
+            c1 = core.sanitize_curve(self.settings["curve_cpu"])
+            c2 = core.sanitize_curve(self.settings["curve_gpu"])
+            for key, _title, preset_curve in core.CURVE_PRESETS:
+                pc = core.sanitize_curve(preset_curve)
+                self.preset_buttons[key].set_selected(c1 == pc and c2 == pc)
+        else:
+            curve = core.sanitize_curve(self.settings["curve_" + self.page])
+            for key, _title, preset_curve in core.CURVE_PRESETS:
+                self.preset_buttons[key].set_selected(curve == core.sanitize_curve(preset_curve))
 
-    def _control_temp(self):
-        """Hottest available sensor (matches the service: curve/safety use max(CPU, GPU))."""
-        vals = [t for t in (self.last_temp, self.last_gpu_temp) if isinstance(t, (int, float))]
-        return max(vals) if vals else None
+    def _component_temp(self, comp):
+        return self.last_temp if comp == "cpu" else self.last_gpu_temp
 
     def _update_curve_summary(self):
-        if self.settings["mode"] != core.MODE_CURVE:
-            self.curve_editor.set_live(None, self.boost_local, self.settings["safety_high"])
+        if self.page == "general":
+            for comp, lbl, prof in (("cpu", self.overview_cpu_lbl, self.overview_cpu_prof),
+                                    ("gpu", self.overview_gpu_lbl, self.overview_gpu_prof)):
+                if lbl is None:
+                    continue
+                curve = self.settings["curve_" + comp]
+                temp = self._component_temp(comp)
+                if isinstance(temp, (int, float)):
+                    pct = int(round(core.curve_eval(curve, temp)))
+                    pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, pct))
+                    lbl.configure(text=self.t("overview_value", t=int(temp), p=pct))
+                else:
+                    lbl.configure(text=self.t("overview_no_temp"))
+                prof.configure(text=self.t("overview_profile", name=self._profile_name(curve)))
             return
-        cpu, gpu = self.last_temp, self.last_gpu_temp
-        temp = self._control_temp()
-        if temp is None:
-            self.curve_summary.configure(text=self.t("curve_waiting"))
-        else:
-            pct = int(round(core.curve_eval(self.settings["curve"], temp)))
-            pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, pct))
-            if isinstance(cpu, (int, float)) and isinstance(gpu, (int, float)):
-                self.curve_summary.configure(text=self.t("curve_summary_both", c=int(cpu), g=int(gpu), p=pct))
-            elif isinstance(cpu, (int, float)):
-                self.curve_summary.configure(text=self.t("curve_summary", t=int(cpu), p=pct))
+        comp = self.page
+        curve = self.settings["curve_" + comp]
+        temp = self._component_temp(comp)
+        if self.curve_summary is not None:
+            if isinstance(temp, (int, float)):
+                pct = int(round(core.curve_eval(curve, temp)))
+                pct = max(core.CURVE_PCT_MIN, min(core.CURVE_PCT_MAX, pct))
+                key = "curve_summary" if comp == "cpu" else "curve_summary_gpu"
+                self.curve_summary.configure(text=self.t(key, t=int(temp), p=pct))
             else:
-                self.curve_summary.configure(text=self.t("curve_summary", t=int(gpu), p=pct))
-        self.curve_editor.set_live(temp, self.boost_local, self.settings["safety_high"])
+                self.curve_summary.configure(text=self.t("curve_waiting"))
+        if self.curve_editor is not None:
+            self.curve_editor.set_live(temp, self.boost_local, self.settings["safety_high"])
 
     def _update_footer(self):
-        combo = self.settings.get("hotkey", core.DEFAULT_HOTKEY)
-        if self.hotkey_listener is not None and self.hotkey_listener.registered:
-            left = self.t("footer_hotkey_on", combo=combo)
-        else:
-            left = self.t("footer_hotkey_off", combo=combo)
-        right = self.t("footer_tray") if self.tray_available else self.t("footer_notray")
-        self.footer_left.configure(text=left)
-        self.footer_right.configure(text=right)
+        if hasattr(self, "footer_right"):
+            self.footer_right.configure(text=(self.t("footer_tray") if self.tray_available else self.t("footer_notray")))
+        if hasattr(self, "footer_left"):
+            self.footer_left.configure(text=self._footer_state_text, fg=self._footer_state_color)
 
     def _collect_settings(self):
         raw = core.copy_settings(self.last_good_settings)
@@ -1310,7 +1479,9 @@ class FanControlApp:
                     "manual_cpu": self.manual_cpu_var.get(),
                     "manual_gpu": self.manual_gpu_var.get(),
                     "hotkey": self.settings.get("hotkey", core.DEFAULT_HOTKEY),
-                    "curve": [list(p) for p in self.settings["curve"]]})
+                    "language": self.settings.get("language", "auto"),
+                    "curve_cpu": [list(p) for p in self.settings["curve_cpu"]],
+                    "curve_gpu": [list(p) for p in self.settings["curve_gpu"]]})
         return core.sanitize_settings(raw, self.last_good_settings)
 
     def _schedule_apply(self, delay_ms=300):
@@ -1339,7 +1510,12 @@ class FanControlApp:
         preset = next((p for p in core.CURVE_PRESETS if p[0] == key), None)
         if not preset:
             return
-        self.settings["curve"] = [row[:] for row in preset[2]]
+        if self.page == "general":
+            self.settings["curve_cpu"] = [row[:] for row in preset[2]]
+            self.settings["curve_gpu"] = [row[:] for row in preset[2]]
+        else:
+            self.settings["curve_" + self.page] = [row[:] for row in preset[2]]
+        self.settings["mode"] = core.MODE_CURVE
         self.apply_now()
 
     def _on_scale(self, which):
@@ -1373,8 +1549,10 @@ class FanControlApp:
     def _on_curve_drag(self, curve, final):
         if self._suppress:
             return
-        self.settings["curve"] = [list(p) for p in curve]
-        self.last_good_settings["curve"] = [list(p) for p in curve]
+        comp = self.page if self.page in ("cpu", "gpu") else "cpu"
+        self.settings["curve_" + comp] = [list(p) for p in curve]
+        self.last_good_settings["curve_" + comp] = [list(p) for p in curve]
+        self.settings["mode"] = core.MODE_CURVE  # editing a fan profile switches to Curve mode
         self._update_preset_selection()
         self._update_curve_summary()
         if final:
@@ -1404,7 +1582,7 @@ class FanControlApp:
         self.boost_btn.set_text(self.t("boost_text_on") if value else self.t("boost_text_off"))
         self.boost_sub.configure(text=(self.t("boost_sub_on") if value else self.t("boost_sub_off")),
                                  fg=(ACCENT2 if value else MUTED))
-        self.curve_editor.set_live(self._control_temp(), value, self.settings["safety_high"])
+        self._update_curve_summary()
         if send:
             self._send_state(settings=self.settings, boost=value)
         if self.tray_icon is not None:
@@ -1692,10 +1870,10 @@ class FanControlApp:
         dt = now - self._last_tick
         self._last_tick = now
         try:
-            self.fan_cpu.set_boost(self.boost_local)
-            self.fan_gpu.set_boost(self.boost_local)
-            self.fan_cpu.animate(dt)
-            self.fan_gpu.animate(dt)
+            for fan in getattr(self, "fans", []):
+                if fan is not None:
+                    fan.set_boost(self.boost_local)
+                    fan.animate(dt)
         except Exception:
             self._log_error()
         self._tick_job = self.root.after(16, self._tick)
@@ -1772,66 +1950,34 @@ class FanControlApp:
             self.last_temp = temp if isinstance(temp, (int, float)) else None
             self.last_gpu_temp = gpu_temp if isinstance(gpu_temp, (int, float)) else None
 
-            # ---- CPU temperature block ----
-            if isinstance(temp, (int, float)):
-                tcol = GREEN if temp < 70 else (AMBER if temp < self.settings["safety_high"] else RED)
-                self.temp_value.configure(text=f"{int(temp)}°C", fg=tcol)
-                self._draw_temp_bar(self.temp_bar, float(temp), tcol)
-                if st.get("ts") != getattr(self, "_last_history_ts", None):
-                    self.history.append((float(st.get("ts")), float(temp)))
-                    self._last_history_ts = st.get("ts")
-            else:
-                self.temp_value.configure(text="—°C", fg=MUTED)
-                self._draw_temp_bar(self.temp_bar, None, MUTED)
+            # ---- visible widgets (depend on the active page) ----
+            if self.page == "general":
+                self._update_temp_widget(self.temp_value, self.temp_bar, temp)
+                self._update_temp_widget(self.gpu_temp_value, self.gpu_temp_bar, gpu_temp)
+                self._update_fan_label(self.cpu_rpm_lbl, self.cpu_sub_lbl, self.fan_cpu, rpm0, pct0)
+                self._update_fan_label(self.gpu_rpm_lbl, self.gpu_sub_lbl, self.fan_gpu, rpm1, pct1)
+            elif self.page == "cpu":
+                self._update_temp_widget(self.temp_value, self.temp_bar, temp)
+                self._update_fan_label(self.main_rpm_lbl, self.main_sub_lbl, self.fan_main, rpm0, pct0)
+            else:  # gpu
+                self._update_temp_widget(self.temp_value, self.temp_bar, gpu_temp)
+                self._update_fan_label(self.main_rpm_lbl, self.main_sub_lbl, self.fan_main, rpm1, pct1)
 
-            # ---- GPU temperature block ----
-            if isinstance(gpu_temp, (int, float)):
-                gtcol = GREEN if gpu_temp < 70 else (AMBER if gpu_temp < self.settings["safety_high"] else RED)
-                self.gpu_temp_value.configure(text=f"{int(gpu_temp)}°C", fg=gtcol)
-                self._draw_temp_bar(self.gpu_temp_bar, float(gpu_temp), gtcol)
-            else:
-                self.gpu_temp_value.configure(text="—°C", fg=MUTED)
-                self._draw_temp_bar(self.gpu_temp_bar, None, MUTED)
-
-            # ---- fan targets / labels ----
-            if isinstance(rpm0, (int, float)):
-                self.cpu_rpm_lbl.configure(text=self.fmt_num(rpm0), fg=TEXT)
-                self.cpu_sub_lbl.configure(text=(self.t("rpm_pwm", pct=pct0) if pct0 is not None else self.t("rpm_curve")))
-                est0 = pct0 if pct0 is not None else min(100.0, float(rpm0) / 62.0)
-                self.fan_cpu.set_targets(rpm0, est0)
-                self.max_rpm_seen = max(getattr(self, "max_rpm_seen", 0), int(rpm0))
-            else:
-                self.cpu_rpm_lbl.configure(text="—", fg=MUTED)
-                self.cpu_sub_lbl.configure(text=self.t("rpm_only"))
-                self.fan_cpu.set_targets(0, 0)
-            if isinstance(rpm1, (int, float)):
-                self.gpu_rpm_lbl.configure(text=self.fmt_num(rpm1), fg=TEXT)
-                self.gpu_sub_lbl.configure(text=(self.t("rpm_pwm", pct=pct1) if pct1 is not None else self.t("rpm_curve")))
-                est1 = pct1 if pct1 is not None else min(100.0, float(rpm1) / 62.0)
-                self.fan_gpu.set_targets(rpm1, est1)
-                self.max_rpm_seen = max(getattr(self, "max_rpm_seen", 0), int(rpm1))
-            else:
-                self.gpu_rpm_lbl.configure(text="—", fg=MUTED)
-                self.gpu_sub_lbl.configure(text=self.t("rpm_only"))
-                self.fan_gpu.set_targets(0, 0)
-
-            # ---- state text ----
+            # ---- effective state: footer (left), no extra block ----
             text, color = self._effective_text(eff, mode, st)
-            self.state_label.configure(text=text, fg=color)
-            max_rpm = getattr(self, "max_rpm_seen", 0)
-            if max_rpm:
-                self.max_rpm_label.configure(text=self.t("max_seen", n=self.fmt_num(max_rpm), unit=self.t("unit_rpm")))
-                max_txt = self.t("max_info", rpm=self.fmt_num(max_rpm))
-            else:
-                self.max_rpm_label.configure(text=self.t("max_seen_none"))
-                max_txt = self.t("max_info_wait")
-            if hasattr(self, "max_rpm_max"):
-                self.max_rpm_max.configure(text=max_txt)
-            if hasattr(self, "auto_info"):
-                if connected and isinstance(rpm0, (int, float)):
-                    self.auto_info.configure(text=self.t("auto_info", rpm=self.fmt_num(rpm0)))
-                else:
-                    self.auto_info.configure(text="")
+            self._set_state_footer(text, color)
+
+            # ---- general page extras ----
+            if self.page == "general":
+                max_rpm = getattr(self, "max_rpm_seen", 0)
+                max_txt = self.t("max_info", rpm=self.fmt_num(max_rpm)) if max_rpm else self.t("max_info_wait")
+                if self.max_rpm_max is not None:
+                    self.max_rpm_max.configure(text=max_txt)
+                if self.auto_info is not None:
+                    if connected and isinstance(rpm0, (int, float)):
+                        self.auto_info.configure(text=self.t("auto_info", rpm=self.fmt_num(rpm0)))
+                    else:
+                        self.auto_info.configure(text="")
             self._update_curve_summary()
 
             # ---- tray tooltip ----
@@ -1851,23 +1997,45 @@ class FanControlApp:
                     pass
         else:
             self.pill.configure(text=self.t("pill_offline"), fg=RED)
-            self.temp_value.configure(text="—°C", fg=MUTED)
-            self.gpu_temp_value.configure(text="—°C", fg=MUTED)
-            self._draw_temp_bar(self.temp_bar, None, MUTED)
-            self._draw_temp_bar(self.gpu_temp_bar, None, MUTED)
-            self.cpu_rpm_lbl.configure(text="—", fg=MUTED)
-            self.gpu_rpm_lbl.configure(text="—", fg=MUTED)
-            self.cpu_sub_lbl.configure(text=self.t("rpm_only"))
-            self.gpu_sub_lbl.configure(text=self.t("rpm_only"))
-            self.fan_cpu.set_targets(0, 0)
-            self.fan_gpu.set_targets(0, 0)
-            self.state_label.configure(text=self.t("status_offline_long"), fg=RED)
-            self.max_rpm_label.configure(text="")
-            if hasattr(self, "auto_info"):
-                self.auto_info.configure(text="")
+            if self.page == "general":
+                self._update_temp_widget(self.temp_value, self.temp_bar, None)
+                self._update_temp_widget(self.gpu_temp_value, self.gpu_temp_bar, None)
+                self._update_fan_label(self.cpu_rpm_lbl, self.cpu_sub_lbl, self.fan_cpu, None, None)
+                self._update_fan_label(self.gpu_rpm_lbl, self.gpu_sub_lbl, self.fan_gpu, None, None)
+                if self.auto_info is not None:
+                    self.auto_info.configure(text="")
+            else:
+                self._update_temp_widget(self.temp_value, self.temp_bar, None)
+                self._update_fan_label(self.main_rpm_lbl, self.main_sub_lbl, self.fan_main, None, None)
+            self._set_state_footer(self.t("eff_offline"), RED)
             self.last_temp = None
             self.last_gpu_temp = None
             self._update_curve_summary()
+
+    def _update_temp_widget(self, value_lbl, bar, temp):
+        if value_lbl is None or bar is None:
+            return
+        if isinstance(temp, (int, float)):
+            tcol = GREEN if temp < 70 else (AMBER if temp < self.settings["safety_high"] else RED)
+            value_lbl.configure(text=f"{int(temp)}°C", fg=tcol)
+            self._draw_temp_bar(bar, float(temp), tcol)
+        else:
+            value_lbl.configure(text="—°C", fg=MUTED)
+            self._draw_temp_bar(bar, None, MUTED)
+
+    def _update_fan_label(self, rpm_lbl, sub_lbl, fan, rpm, pct):
+        if rpm_lbl is None or sub_lbl is None or fan is None:
+            return
+        if isinstance(rpm, (int, float)):
+            rpm_lbl.configure(text=self.fmt_num(rpm), fg=TEXT)
+            sub_lbl.configure(text=(self.t("rpm_pwm", pct=pct) if pct is not None else self.t("rpm_curve")))
+            est = pct if pct is not None else min(100.0, float(rpm) / 62.0)
+            fan.set_targets(rpm, est)
+            self.max_rpm_seen = max(getattr(self, "max_rpm_seen", 0), int(rpm))
+        else:
+            rpm_lbl.configure(text="—", fg=MUTED)
+            sub_lbl.configure(text=self.t("rpm_only"))
+            fan.set_targets(0, 0)
 
     def _draw_temp_bar(self, canvas, temp, color):
         c = canvas
@@ -1890,10 +2058,9 @@ class FanControlApp:
         if eff == "boost":
             return self.t("eff_boost", rpm=rpm_txt), HOT
         if eff == "curve":
-            pct = st.get("cpu_pct")
-            if pct is None:
-                pct = st.get("curve_pct")
-            return self.t("eff_curve", pct=(pct if pct is not None else "—"), rpm=rpm_txt), CYAN
+            c = st.get("cpu_pct")
+            g = st.get("gpu_pct")
+            return self.t("eff_curve", c=(c if c is not None else "—"), g=(g if g is not None else "—"), rpm=rpm_txt), CYAN
         if eff == "auto":
             return self.t("eff_auto", rpm=rpm_txt), GREEN
         if eff == "manual":

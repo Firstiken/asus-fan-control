@@ -13,16 +13,20 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
 
 - **Two animated fans** (CPU and GPU) with smooth 60 fps rotation, progress rings, RPM/PWM readouts
   and a glowing pulsing **BOOST** state.
+- **Three pages: Overview / CPU / GPU** (tabs under the header). Overview shows both fans, both compact
+  temperature blocks, BOOST, global mode selector and a summary of both fan profiles. The CPU and GPU
+  pages show a large temperature block, an animated fan and its own draggable fan curve.
 - **CPU + GPU temperatures**: CPU comes from the ASUS EC; GPU is read through NVIDIA NVML (`nvml.dll`,
-  with the ASUS EC GPU sensor functions as fallback). The curve, safety override and fail-safe use the
-  **hottest available sensor** (max of CPU and GPU), and both values are shown in the temperature card
-  and the curve summary.
+  with the ASUS EC GPU sensor functions as fallback). The safety override and fail-safe use the
+  **hottest available sensor** (max of CPU and GPU).
 - **BOOST**: one click or a global hotkey (default `Ctrl+Alt+B`) forces both fans to 100%. The hotkey is
   reassignable in the app (click the hotkey field, press a combination; single `F1`–`F12` is allowed).
   Works while the window is open or hidden in the tray.
-- **Curve (profile) mode**: an 8-point draggable curve (CPU temperature → PWM %), four presets
-  (Quiet, Balanced, Turbo, Auto-protect), live operating point, safety line, and labels that avoid
-  overlapping.
+- **Separate fan curves**: each fan has its own 8-point draggable curve (`curve_cpu` follows CPU
+  temperature, `curve_gpu` follows GPU temperature), four presets (Quiet, Balanced, Turbo,
+  Auto-protect), live operating point, safety line, and labels that avoid overlapping. On the Overview
+  page a preset applies to both fans at once; editing a fan curve on the CPU/GPU page switches to Curve
+  mode.
 - **Manual mode**: independent CPU/GPU PWM sliders (30–100%) with a sync option.
 - **Max 100%** and **Auto (BIOS)** modes.
 - **Safety**: in Curve and Manual modes both fans are forced to 100% at ≥ 88 °C and released after
@@ -68,18 +72,20 @@ The service starts in **Curve → Balanced** mode. Open the desktop shortcut to 
 
 ## Using the app
 
-- **Center**: CPU and GPU fans. Rotation speed follows real RPM; rings show PWM; BOOST turns them hot
-  orange with a pulse.
-- **Left column**: two compact cards — **CPU** and **GPU** temperature, each with a caption, a large
-  value and a colour bar (no extra text; the bar's tick marks the 88 °C safety threshold).
-- **Status strip** under the fans: current state (e.g. `Curve: 60% · 4,037 RPM` or `BOOST: 100% · …`)
-  on the left and `max 4,863 RPM` on the right.
-- **Right card**: **BOOST** button and hotkey editor.
-- **Tabs**: Curve (profile), Auto (BIOS), Manual, Max 100%.
-- **Curve tab**: pick a preset or drag the 8 points (X: 30–100 °C, Y: 20–100%, neighbors stay ≥ 2 °C
-  apart). Changes apply automatically (~0.3 s after release) and are saved to `data/config.json`.
-  The dashed red line is the safety threshold; the cyan dot/crosshair shows the current CPU temperature
-  and calculated percentage (the numeric value is shown above the graph, so nothing overlaps).
+- **Page tabs** under the header: **Overview**, **CPU**, **GPU**.
+- **Overview page**: two compact temperature blocks (CPU and GPU: caption, large value, colour bar with
+  the 88 °C tick — no extra text), two animated fans, the **BOOST** card with hotkey editor, the global
+  mode tabs (Curve / Auto (BIOS) / Manual / Max 100%) and the matching settings:
+  - Curve: presets that apply to both fans plus summary cards `CPU 62° → 45%` / `GPU 45° → 21%` with the
+    current profile name;
+  - Auto / Max: description and live info;
+  - Manual: CPU/GPU PWM sliders (30–100%) with a sync option.
+  The current state is shown in the bottom-left footer (`Curve: CPU 43% · GPU 22% · 1,734 RPM`,
+  `BOOST: 100% · …`, `Protection: 100% · …`), no separate status bar.
+- **CPU / GPU pages**: large temperature block (caption + value + bar), one animated fan, the BOOST card
+  and that fan's curve editor: presets, 8 draggable points (X: 30–100 °C, Y: 20–100%, neighbours stay
+  ≥ 2 °C apart), live marker and summary (`CPU 62° → 45%`). Changes apply automatically (~0.3 s after
+  release) and are saved to `data/config.json`; editing a curve switches to Curve mode.
 - **RU / EN** buttons switch the interface language instantly.
 - **Closing the window (X)** hides it to the tray; use the tray menu → *Exit* to quit the GUI (the
   service keeps running).
@@ -101,15 +107,17 @@ fan_gui.py (user)                     fan_service.py (SYSTEM, Task Scheduler "As
 - The service loads `AsusWinIO64.dll` from `DriverStore\FileRepository\asussci2.inf_amd64_*`, calls
   `InitializeWinIo()` (requires `SYSTEM`), and if that fails tries to start `ASUSSystemAnalysis`.
 - Control loop (about 0.5–1.5 s): read CPU temperature (ASUS EC), GPU temperature (NVML, fallback EC),
-  fan RPM and test-mode state → decide target using the hottest available sensor (`max(CPU, GPU)`):
+  fan RPM and test-mode state → decide target (the hottest sensor `max(CPU, GPU)` is used for safety):
   - `BOOST` → 100% on both fans, overriding any mode;
   - `auto` → test mode off, stock EC curve;
   - `max` → 100%;
   - `manual` → configured PWM per fan, safety boost at ≥ 88 °C (CPU or GPU);
-  - `curve` → PWM from the 8-point curve on a smoothed temperature (EMA 0.5 up / 0.18 down, 1.5 °C
-    fan-down hysteresis), safety boost at ≥ 88 °C;
+  - `curve` → CPU fan PWM from `curve_cpu` on a smoothed CPU temperature, GPU fan PWM from `curve_gpu`
+    on a smoothed GPU temperature (GPU falls back to CPU temperature if its sensor is unavailable);
+    smoothing EMA 0.5 up / 0.18 down, 1.5 °C fan-down hysteresis; safety boost at ≥ 88 °C forces both
+    fans to 100%;
   - unreadable temperatures (both CPU and GPU) for 3 cycles → fail-safe 100% until readings recover;
-  then `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
+  then per-fan `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
 - On shutdown / uninstall the service leaves test mode and calls `ShutdownWinIo()`, returning fans to
   BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s.
 - `atomic_write_json` uses `os.replace`; high-frequency telemetry/commands skip `fsync` so writes do not
@@ -141,7 +149,9 @@ $py = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
 & $py .\fan_cli.py preset quiet|balanced|turbo|protect
 & $py .\fan_cli.py boost on|off|toggle
 & $py .\fan_cli.py set manual_cpu=50 manual_gpu=50 safety_high=88 hotkey=Ctrl+Alt+B language=en
-& $py .\fan_cli.py curve "30:25,45:30,58:38,68:48,75:58,81:70,87:88,92:100"
+& $py .\fan_cli.py curve "30:25,45:30,58:38,68:48,75:58,81:70,87:88,92:100"   # sets both fan curves
+& $py .\fan_cli.py set curve_cpu="30:20,45:20,55:22,65:30,75:45,82:65,88:85,95:100"
+& $py .\fan_cli.py set curve_gpu="30:40,45:48,55:58,65:70,72:80,78:90,84:100,92:100"
 & $py .\fan_cli.py off            # same as mode auto
 & $py .\fan_cli.py shutdown       # stops the service; the scheduled task starts it again within ~1 min
 ```
