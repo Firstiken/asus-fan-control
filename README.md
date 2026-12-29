@@ -27,8 +27,11 @@ two animated fans, live temperature and RPM, a **BOOST** button with a global ho
   Auto-protect), live operating point, safety line, and labels that avoid overlapping. On the Overview
   page a preset applies to both fans at once; editing a fan curve on the CPU/GPU page switches to Curve
   mode.
-- **Manual mode**: independent CPU/GPU PWM sliders (30–100%) with a sync option.
-- **Max 100%** and **Auto (BIOS)** modes.
+- **Manual mode**: CPU/GPU PWM sliders (30–100%).
+- **Linked / independent fans switch**: on the Overview page (and in Manual mode) — when **on**, both
+  fans always receive the same PWM (the higher of the two demands: `max(CPU, GPU)` for curves,
+  `max(manual_cpu, manual_gpu)` for Manual); when **off**, each fan follows its own curve/slider.
+- **Auto (BIOS)** mode. (The separate “Max 100%” mode was removed — BOOST already gives 100% on demand.)
 - **Safety**: in Curve and Manual modes both fans are forced to 100% at ≥ 88 °C and released after
   cooling to ≤ 80 °C (3 s). If the CPU temperature sensor is unreadable, fail-safe forces 100%.
 - **System tray**: closing the window hides it to tray; the hotkey and BOOST keep working. Single
@@ -75,11 +78,13 @@ The service starts in **Curve → Balanced** mode. Open the desktop shortcut to 
 - **Page tabs** under the header: **Overview**, **CPU**, **GPU**.
 - **Overview page**: two compact temperature blocks (CPU and GPU: caption, large value, colour bar with
   the 88 °C tick — no extra text), two animated fans, the **BOOST** card with hotkey editor, the global
-  mode tabs (Curve / Auto (BIOS) / Manual / Max 100%) and the matching settings:
-  - Curve: presets that apply to both fans plus summary cards `CPU 62° → 45%` / `GPU 45° → 21%` with the
-    current profile name;
-  - Auto / Max: description and live info;
-  - Manual: CPU/GPU PWM sliders (30–100%) with a sync option.
+  mode tabs (Curve / Auto (BIOS) / Manual) and the matching settings:
+  - Curve: presets that apply to both fans, summary cards `CPU 62° → 45%` / `GPU 45° → 21%` with the
+    current profile name, and the **“Link CPU & GPU fan speed”** switch;
+  - Auto: description and live info;
+  - Manual: CPU/GPU PWM sliders (30–100%).
+  When the link switch is on, both fans run at the same PWM (the higher demand); the Manual sliders move
+  together and the status line shows equal CPU/GPU percentages.
   The current state is shown in the bottom-left footer (`Curve: CPU 43% · GPU 22% · 1,734 RPM`,
   `BOOST: 100% · …`, `Protection: 100% · …`), no separate status bar.
 - **CPU / GPU pages**: large temperature block (caption + value + bar), one animated fan, the BOOST card
@@ -110,14 +115,15 @@ fan_gui.py (user)                     fan_service.py (SYSTEM, Task Scheduler "As
   fan RPM and test-mode state → decide target (the hottest sensor `max(CPU, GPU)` is used for safety):
   - `BOOST` → 100% on both fans, overriding any mode;
   - `auto` → test mode off, stock EC curve;
-  - `max` → 100%;
   - `manual` → configured PWM per fan, safety boost at ≥ 88 °C (CPU or GPU);
   - `curve` → CPU fan PWM from `curve_cpu` on a smoothed CPU temperature, GPU fan PWM from `curve_gpu`
     on a smoothed GPU temperature (GPU falls back to CPU temperature if its sensor is unavailable);
     smoothing EMA 0.5 up / 0.18 down, 1.5 °C fan-down hysteresis; safety boost at ≥ 88 °C forces both
     fans to 100%;
   - unreadable temperatures (both CPU and GPU) for 3 cycles → fail-safe 100% until readings recover;
+  - `link_fans = true` → in Curve and Manual modes both fans receive `max(duty_cpu, duty_gpu)`;
   then per-fan `SetFanPwmDuty` (re-asserted every 2.5 s) or `SetFanTestMode(0)` to return to the EC curve.
+  Old configs with `mode = "max"` are migrated to Curve (use BOOST for 100%).
 - On shutdown / uninstall the service leaves test mode and calls `ShutdownWinIo()`, returning fans to
   BIOS control. A watchdog restarts it if the control loop stalls for more than 20 s.
 - `atomic_write_json` uses `os.replace`; high-frequency telemetry/commands skip `fsync` so writes do not
@@ -145,10 +151,10 @@ asus-fan-control/
 ```powershell
 $py = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
 & $py .\fan_cli.py status
-& $py .\fan_cli.py mode curve|auto|manual|max
+& $py .\fan_cli.py mode curve|auto|manual
 & $py .\fan_cli.py preset quiet|balanced|turbo|protect
 & $py .\fan_cli.py boost on|off|toggle
-& $py .\fan_cli.py set manual_cpu=50 manual_gpu=50 safety_high=88 hotkey=Ctrl+Alt+B language=en
+& $py .\fan_cli.py set manual_cpu=50 manual_gpu=50 link_fans=on safety_high=88 hotkey=Ctrl+Alt+B language=en
 & $py .\fan_cli.py curve "30:25,45:30,58:38,68:48,75:58,81:70,87:88,92:100"   # sets both fan curves
 & $py .\fan_cli.py set curve_cpu="30:20,45:20,55:22,65:30,75:45,82:65,88:85,95:100"
 & $py .\fan_cli.py set curve_gpu="30:40,45:48,55:58,65:70,72:80,78:90,84:100,92:100"

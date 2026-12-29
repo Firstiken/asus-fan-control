@@ -22,10 +22,10 @@ LANGUAGES = ("auto", "ru", "en")
 
 MODE_CURVE = "curve"
 MODE_AUTO = "auto"
-MODE_MAX = "max"
 MODE_MANUAL = "manual"
-MODES = (MODE_CURVE, MODE_AUTO, MODE_MANUAL, MODE_MAX)
-MODE_ALIASES = {"smart": MODE_CURVE, "profile": MODE_CURVE}
+MODES = (MODE_CURVE, MODE_AUTO, MODE_MANUAL)
+# "max" was removed as a separate mode (BOOST replaces it); old configs fall back to Curve.
+MODE_ALIASES = {"smart": MODE_CURVE, "profile": MODE_CURVE, "max": MODE_CURVE}
 
 MAX_DUTY = 255
 MIN_MANUAL_PCT = 30
@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
     "curve_gpu": DEFAULT_CURVE,
     "manual_cpu": 60,
     "manual_gpu": 60,
+    "link_fans": False,   # True: both fans always receive the same PWM (the higher demand)
     "safety_high": 88,
     "safety_low": 80,
     "hotkey": DEFAULT_HOTKEY,
@@ -292,6 +293,13 @@ def sanitize_settings(raw, base=None):
         lang = raw["language"].strip().lower()
         if lang in LANGUAGES:
             cfg["language"] = lang
+
+    if "link_fans" in raw:
+        v = raw["link_fans"]
+        if isinstance(v, str):
+            cfg["link_fans"] = v.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            cfg["link_fans"] = bool(v)
 
     return cfg
 

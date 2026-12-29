@@ -114,6 +114,9 @@ STRINGS = {
         "overview_profile": "профиль: {name}",
         "profile_custom": "Пользовательская",
         "curve_hint_general": "Кривые CPU и GPU настраиваются отдельно на вкладках CPU и GPU.\nПресет применяется к обоим вентиляторам.",
+        "link_label": "Связать обороты CPU и GPU",
+        "link_on_hint": "включено: оба вентилятора вращаются с одинаковой скоростью",
+        "link_off_hint": "выключено: у каждого вентилятора свои обороты",
         "auto_title": "Авто (BIOS) — программа не вмешивается в работу вентиляторов",
         "auto_body": "Вентиляторы управляются встроенным контроллером (EC) по заводской кривой ASUS.\n"
                      "Режим удобно использовать, когда нужно полностью «выключить» вмешательство.\n"
@@ -221,6 +224,9 @@ STRINGS = {
         "overview_profile": "profile: {name}",
         "profile_custom": "Custom",
         "curve_hint_general": "CPU and GPU curves are tuned separately on the CPU and GPU tabs.\nA preset applies to both fans.",
+        "link_label": "Link CPU & GPU fan speed",
+        "link_on_hint": "on: both fans always run at the same speed",
+        "link_off_hint": "off: each fan follows its own speed",
         "auto_title": "Auto (BIOS) — the app does not interfere with the fans",
         "auto_body": "The fans are controlled by the embedded controller (EC) using the factory ASUS curve.\n"
                      "Use this mode to disable any interference completely.\n"
@@ -409,6 +415,46 @@ class RoundButton(tk.Canvas):
         if enabled != self._enabled:
             self._enabled = enabled
             self._redraw()
+
+
+# --------------------------------------------------------------------------
+# Toggle switch (Canvas)
+# --------------------------------------------------------------------------
+class ToggleSwitch(tk.Canvas):
+    def __init__(self, parent, value=False, command=None, bg=PANEL, width=42, height=22):
+        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self._tw, self._th = width, height
+        self._value = bool(value)
+        self._command = command
+        self.bind("<Button-1>", self._on_click)
+        self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        w, h = self._tw, self._th
+        r = h / 2.0
+        track = GREEN if self._value else PANEL3
+        outline = GREEN if self._value else BORDER
+        self.create_polygon(*round_rect_points(1, 1, w - 1, h - 1, r), fill=track, outline=outline, width=1)
+        kr = r - 3.0
+        kx = w - r if self._value else r
+        self.create_oval(kx - kr, h / 2.0 - kr, kx + kr, h / 2.0 + kr,
+                         fill="#ffffff" if self._value else "#b8c6d8", outline="")
+
+    def _on_click(self, _e=None):
+        self._value = not self._value
+        self._redraw()
+        if self._command:
+            self._command(self._value)
+
+    def set_value(self, value):
+        value = bool(value)
+        if value != self._value:
+            self._value = value
+            self._redraw()
+
+    def get(self):
+        return self._value
 
 
 # --------------------------------------------------------------------------
@@ -897,7 +943,6 @@ class FanControlApp:
         self.curve_editor = None
         self.manual_cpu_var = tk.IntVar(value=self.settings["manual_cpu"])
         self.manual_gpu_var = tk.IntVar(value=self.settings["manual_gpu"])
-        self.sync_var = tk.BooleanVar(value=True)
         self._footer_state_text = self.t("eff_connecting")
         self._footer_state_color = AMBER
 
@@ -1080,7 +1125,7 @@ class FanControlApp:
         self.temp_value = self.temp_bar = None
         self.gpu_temp_value = self.gpu_temp_bar = None
         self.auto_info = None
-        self.max_rpm_max = None
+        self.link_switch = self.manual_link_switch = self.link_state_lbl = None
         self.manual_cpu_lbl = self.manual_gpu_lbl = self.manual_note = None
         self.fan_main = None
         self.main_rpm_lbl = self.main_sub_lbl = None
@@ -1120,13 +1165,12 @@ class FanControlApp:
             (core.MODE_CURVE, self.t("tab_curve")),
             (core.MODE_AUTO, self.t("tab_auto")),
             (core.MODE_MANUAL, self.t("tab_manual")),
-            (core.MODE_MAX, self.t("tab_max")),
         ]
         self.tab_buttons = {}
         for i, (mode, title) in enumerate(tab_defs):
             tabs.grid_columnconfigure(i, weight=1, uniform="tabs")
             btn = RoundButton(tabs, title, command=lambda m=mode: self.on_mode_click(m),
-                              width=245, height=38, radius=10, bg=BG, fill=PANEL2, hover=PANEL3,
+                              width=329, height=38, radius=10, bg=BG, fill=PANEL2, hover=PANEL3,
                               outline=BORDER, text_color=MUTED, font=px_font(10, "bold"),
                               selected_fill=ACCENT, selected_text="#141414", selected_outline=ACCENT2)
             btn.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
@@ -1140,7 +1184,6 @@ class FanControlApp:
             core.MODE_CURVE: self._build_general_curve_frame(),
             core.MODE_AUTO: self._build_auto_frame(),
             core.MODE_MANUAL: self._build_manual_frame(),
-            core.MODE_MAX: self._build_max_frame(),
         }
         for frame in self.frames.values():
             frame.place(relx=0, rely=0, relwidth=1, relheight=1)
@@ -1223,7 +1266,15 @@ class FanControlApp:
             else:
                 self.overview_gpu_lbl, self.overview_gpu_prof = val, prof
 
-        self._label(f, self.t("curve_hint_general"), 8, "normal", DIM, PANEL, justify="left").pack(anchor="w", padx=14, pady=(12, 0))
+        link_row = tk.Frame(f, bg=PANEL)
+        link_row.pack(fill="x", padx=14, pady=(10, 0))
+        self._label(link_row, self.t("link_label"), 9, "bold", TEXT, PANEL).pack(side="left")
+        self.link_switch = ToggleSwitch(link_row, value=bool(self.settings.get("link_fans")),
+                                        command=self._on_link_toggle, bg=PANEL)
+        self.link_switch.pack(side="left", padx=(10, 8))
+        self.link_state_lbl = self._label(link_row, "", 8, "normal", MUTED, PANEL)
+        self.link_state_lbl.pack(side="left")
+        self._label(f, self.t("curve_hint_general"), 8, "normal", DIM, PANEL, justify="left").pack(anchor="w", padx=14, pady=(7, 0))
         return f
 
     def _build_fan_profile_frame(self, component):
@@ -1316,14 +1367,6 @@ class FanControlApp:
         self.auto_info.pack(anchor="w", padx=16, pady=(12, 0))
         return f
 
-    def _build_max_frame(self):
-        f = tk.Frame(self.settings_wrap, bg=PANEL)
-        self._label(f, self.t("max_title"), 11, "bold", TEXT, PANEL).pack(anchor="w", padx=16, pady=(18, 6))
-        self._label(f, self.t("max_body"), 9, "normal", MUTED, PANEL, justify="left").pack(anchor="w", padx=16)
-        self.max_rpm_max = self._label(f, "", 9, "bold", ACCENT, PANEL)
-        self.max_rpm_max.pack(anchor="w", padx=16, pady=(12, 0))
-        return f
-
     def _build_manual_frame(self):
         f = tk.Frame(self.settings_wrap, bg=PANEL)
         self._label(f, self.t("manual_title"), 11, "bold", TEXT, PANEL).pack(anchor="w", padx=16, pady=(14, 2))
@@ -1346,9 +1389,10 @@ class FanControlApp:
 
         bottom = tk.Frame(f, bg=PANEL)
         bottom.pack(fill="x", padx=16, pady=(6, 0))
-        tk.Checkbutton(bottom, text=self.t("manual_sync"), variable=self.sync_var, command=self._on_sync_toggle,
-                       bg=PANEL, fg=TEXT, activebackground=PANEL, activeforeground=TEXT, selectcolor=PANEL2,
-                       highlightthickness=0, bd=0, font=px_font(9), cursor="hand2").pack(side="left")
+        self._label(bottom, self.t("link_label"), 9, "normal", TEXT, PANEL).pack(side="left")
+        self.manual_link_switch = ToggleSwitch(bottom, value=bool(self.settings.get("link_fans")),
+                                               command=self._on_link_toggle, bg=PANEL)
+        self.manual_link_switch.pack(side="left", padx=(10, 0))
         self.manual_note = self._label(bottom, "", 9, "bold", MUTED, PANEL)
         self.manual_note.pack(side="right")
         return f
@@ -1382,15 +1426,20 @@ class FanControlApp:
             return
         self._suppress = True
         try:
-            self.manual_cpu_var.set(int(s["manual_cpu"]))
-            self.manual_gpu_var.set(int(s["manual_gpu"]))
+            mc, mg = int(s["manual_cpu"]), int(s["manual_gpu"])
+            if s.get("link_fans"):
+                # Linked fans always share the higher PWM demand.
+                mc = mg = max(mc, mg)
+            self.manual_cpu_var.set(mc)
+            self.manual_gpu_var.set(mg)
             if getattr(self, "manual_cpu_lbl", None) is not None:
-                self.manual_cpu_lbl.configure(text=f"{s['manual_cpu']}%")
-                self.manual_gpu_lbl.configure(text=f"{s['manual_gpu']}%")
+                self.manual_cpu_lbl.configure(text=f"{mc}%")
+                self.manual_gpu_lbl.configure(text=f"{mg}%")
                 self.manual_note.configure(text=self.t("manual_note", hi=s["safety_high"], lo=s["safety_low"]))
             if self.page in ("cpu", "gpu") and self.curve_editor is not None:
                 self.curve_editor.set_curve(s["curve_" + self.page])
                 self.curve_editor.safety_high = s["safety_high"]
+            self._update_link_widgets()
             self._update_preset_selection()
             self._update_curve_summary()
         finally:
@@ -1478,6 +1527,7 @@ class FanControlApp:
         raw.update({"mode": self.settings["mode"],
                     "manual_cpu": self.manual_cpu_var.get(),
                     "manual_gpu": self.manual_gpu_var.get(),
+                    "link_fans": bool(self.settings.get("link_fans", False)),
                     "hotkey": self.settings.get("hotkey", core.DEFAULT_HOTKEY),
                     "language": self.settings.get("language", "auto"),
                     "curve_cpu": [list(p) for p in self.settings["curve_cpu"]],
@@ -1521,7 +1571,8 @@ class FanControlApp:
     def _on_scale(self, which):
         if self._suppress:
             return
-        if self.sync_var.get():
+        if self.settings.get("link_fans"):
+            # Linked fans: moving one slider moves the other one too.
             val = self.manual_cpu_var.get() if which == "cpu" else self.manual_gpu_var.get()
             other = self.manual_gpu_var if which == "cpu" else self.manual_cpu_var
             if other.get() != val:
@@ -1534,17 +1585,34 @@ class FanControlApp:
         self.manual_gpu_lbl.configure(text=f"{self.manual_gpu_var.get()}%")
         self._schedule_apply()
 
-    def _on_sync_toggle(self):
+    def _on_link_toggle(self, value):
         if self._suppress:
             return
-        if self.sync_var.get():
+        value = bool(value)
+        self.settings["link_fans"] = value
+        self.last_good_settings["link_fans"] = value
+        if value:
+            top = max(self.manual_cpu_var.get(), self.manual_gpu_var.get())
             self._suppress = True
             try:
-                self.manual_gpu_var.set(self.manual_cpu_var.get())
+                self.manual_cpu_var.set(top)
+                self.manual_gpu_var.set(top)
             finally:
                 self._suppress = False
-            self.manual_gpu_lbl.configure(text=f"{self.manual_gpu_var.get()}%")
-        self._schedule_apply()
+            if getattr(self, "manual_cpu_lbl", None) is not None:
+                self.manual_cpu_lbl.configure(text=f"{top}%")
+                self.manual_gpu_lbl.configure(text=f"{top}%")
+        self._update_link_widgets()
+        self.apply_now()
+
+    def _update_link_widgets(self):
+        val = bool(self.settings.get("link_fans", False))
+        for sw in (getattr(self, "link_switch", None), getattr(self, "manual_link_switch", None)):
+            if sw is not None:
+                sw.set_value(val)
+        lbl = getattr(self, "link_state_lbl", None)
+        if lbl is not None:
+            lbl.configure(text=self.t("link_on_hint" if val else "link_off_hint"), fg=(GREEN if val else MUTED))
 
     def _on_curve_drag(self, curve, final):
         if self._suppress:
@@ -1969,10 +2037,6 @@ class FanControlApp:
 
             # ---- general page extras ----
             if self.page == "general":
-                max_rpm = getattr(self, "max_rpm_seen", 0)
-                max_txt = self.t("max_info", rpm=self.fmt_num(max_rpm)) if max_rpm else self.t("max_info_wait")
-                if self.max_rpm_max is not None:
-                    self.max_rpm_max.configure(text=max_txt)
                 if self.auto_info is not None:
                     if connected and isinstance(rpm0, (int, float)):
                         self.auto_info.configure(text=self.t("auto_info", rpm=self.fmt_num(rpm0)))
@@ -2065,8 +2129,6 @@ class FanControlApp:
             return self.t("eff_auto", rpm=rpm_txt), GREEN
         if eff == "manual":
             return self.t("eff_manual", c=st.get("cpu_pct"), g=st.get("gpu_pct"), rpm=rpm_txt), CYAN
-        if eff == "max":
-            return self.t("eff_max", rpm=rpm_txt), ACCENT
         if eff == "safety":
             return self.t("eff_safety", rpm=rpm_txt), RED
         if eff == "failsafe":

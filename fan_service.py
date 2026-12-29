@@ -516,16 +516,15 @@ class ControlLogic:
             self.curve_smooth = {"cpu": None, "gpu": None}
             return "auto", None
 
-        if mode == core.MODE_MAX:
-            self.safety = False
-            self.safety_below_since = None
-            return "max", (core.MAX_DUTY, core.MAX_DUTY)
-
         if mode == core.MODE_MANUAL:
             self._update_safety(cfg, temp, now, "Manual mode", tdesc)
             if self.safety:
                 return "safety", (core.MAX_DUTY, core.MAX_DUTY)
-            return "manual", (core.pct_to_duty(cfg["manual_cpu"]), core.pct_to_duty(cfg["manual_gpu"]))
+            duties = [core.pct_to_duty(cfg["manual_cpu"]), core.pct_to_duty(cfg["manual_gpu"])]
+            if cfg.get("link_fans"):
+                # Linked fans: both receive the higher of the two PWM demands (same speed).
+                duties = [max(duties), max(duties)]
+            return "manual", (duties[0], duties[1])
 
         # Custom per-fan curves: CPU fan follows curve_cpu vs CPU temperature, GPU fan follows
         # curve_gpu vs GPU temperature (falling back to CPU temperature if the GPU sensor is absent).
@@ -559,6 +558,10 @@ class ControlLogic:
             if pct is None:
                 pct = int(curve[0][1])
             duties.append(core.pct_to_duty(pct))
+        if cfg.get("link_fans"):
+            # Linked fans: both follow the higher of the two curve demands (same speed).
+            top = max(duties)
+            duties = [top, top]
         if self.safety:
             return "safety", (core.MAX_DUTY, core.MAX_DUTY)
         return "curve", (duties[0], duties[1])
@@ -623,9 +626,9 @@ def apply_command(cmd, cfg, boost, logic, last_seq):
     raw = cmd.get("settings") if isinstance(cmd.get("settings"), dict) else cmd
     new_cfg = core.sanitize_settings(raw, cfg)
     if new_cfg != cfg:
-        LOG.info("Settings updated: mode=%s manual=%s/%s hotkey=%s lang=%s curve_cpu=[%s] curve_gpu=[%s]",
-                 new_cfg["mode"], new_cfg["manual_cpu"], new_cfg["manual_gpu"], new_cfg["hotkey"],
-                 new_cfg.get("language", "auto"),
+        LOG.info("Settings updated: mode=%s manual=%s/%s link=%s hotkey=%s lang=%s curve_cpu=[%s] curve_gpu=[%s]",
+                 new_cfg["mode"], new_cfg["manual_cpu"], new_cfg["manual_gpu"], new_cfg.get("link_fans", False),
+                 new_cfg["hotkey"], new_cfg.get("language", "auto"),
                  " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve_cpu"]),
                  " ".join("%d:%d" % (t, p) for t, p in new_cfg["curve_gpu"]))
         logic.reset()

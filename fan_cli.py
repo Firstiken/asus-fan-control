@@ -3,11 +3,11 @@
 
 Examples:
   python fan_cli.py status
-  python fan_cli.py mode curve|auto|max|manual
+  python fan_cli.py mode curve|auto|manual
   python fan_cli.py boost on|off|toggle
   python fan_cli.py preset quiet|balanced|turbo|protect
   python fan_cli.py curve "30:25,45:30,58:38,68:48,75:58,81:70,87:88,92:100"
-  python fan_cli.py set manual_cpu=60 manual_gpu=60 safety_high=88 hotkey=Ctrl+Alt+B language=en
+  python fan_cli.py set manual_cpu=60 manual_gpu=60 safety_high=88 hotkey=Ctrl+Alt+B language=en link_fans=off
   python fan_cli.py off
   python fan_cli.py shutdown
 """
@@ -20,7 +20,6 @@ EFFECTIVE_RU = {
     "auto": "EC auto (BIOS curve)",
     "curve": "CUSTOM CURVE",
     "boost": "BOOST ON: max 100%",
-    "max": "MAX 100%",
     "manual": "MANUAL",
     "safety": "SAFETY BOOST: max 100%",
     "failsafe": "FAIL-SAFE: max 100%",
@@ -74,8 +73,8 @@ def cmd_status():
     print("cpu_fan=%s RPM  gpu_fan=%s RPM  (applied %s%% / %s%%)" % (
         st.get("cpu_rpm"), st.get("gpu_rpm"), st.get("cpu_pct"), st.get("gpu_pct")))
     s = st.get("settings", {})
-    print("settings: manual_cpu=%s manual_gpu=%s safety=%s/%s hotkey=%s language=%s" % (
-        s.get("manual_cpu"), s.get("manual_gpu"), s.get("safety_high"), s.get("safety_low"),
+    print("settings: manual_cpu=%s manual_gpu=%s link_fans=%s safety=%s/%s hotkey=%s language=%s" % (
+        s.get("manual_cpu"), s.get("manual_gpu"), s.get("link_fans"), s.get("safety_high"), s.get("safety_low"),
         s.get("hotkey"), s.get("language")))
     print("curve_cpu: " + " ".join("%s:%s" % (p[0], p[1]) for p in s.get("curve_cpu", [])))
     print("curve_gpu: " + " ".join("%s:%s" % (p[0], p[1]) for p in s.get("curve_gpu", [])))
@@ -127,7 +126,7 @@ def main(argv):
 
     if cmd == "mode":
         if len(argv) < 3 or argv[2] not in core.MODES:
-            print("Usage: fan_cli.py mode curve|auto|max|manual")
+            print("Usage: fan_cli.py mode curve|auto|manual")
             return 2
         cfg = current_settings()
         cfg["mode"] = argv[2]
@@ -200,6 +199,8 @@ def main(argv):
                 cfg["hotkey"] = v
             elif k == "language":
                 cfg["language"] = v.lower()
+            elif k == "link_fans":
+                cfg["link_fans"] = v.strip().lower() in ("1", "true", "yes", "on")
             elif k in ("curve", "curve_cpu", "curve_gpu"):
                 try:
                     curve = parse_curve(v)
